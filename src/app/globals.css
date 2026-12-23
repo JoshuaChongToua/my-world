@@ -1,0 +1,49 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --obsidian-void: #020106;
+    --cosmic-violet: #8b5cf6;
+    --cosmic-magenta: #d946ef;
+    --cosmic-fuchsia: #f43f8e;
+    --cosmic-cyan: #38bdf8;
+    --hud-text: rgba(236, 240, 255, 0.86);
+  }
+
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background-color: #020106;
+    color: #eef2ff;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    user-select: none;
+  }
+}
+
+/* Custom subtle HUD animations */
+@keyframes scrollPulse {
+  0%,
+  100% {
+    transform: translateY(0%);
+    opacity: 0.9;
+  }
+  50% {
+    transform: translateY(140%);
+    opacity: 0.25;
+  }
+}
+
+.scroll-indicator-beam {
+  animation: scrollPulse 2.4s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
