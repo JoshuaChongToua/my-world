@@ -13,6 +13,7 @@ export interface ApiWorld {
   slug: string;
   title: string;
   subtitle: string | null;
+  media_url: string | null;
   masque: boolean;
   fragments: ApiFragment[];
 }
@@ -21,6 +22,7 @@ export interface ApiWorldCreatePayload {
   slug: string;
   title: string;
   subtitle?: string | null;
+  media_url?: string | null;
   masque?: boolean;
 }
 
@@ -28,6 +30,7 @@ export interface ApiWorldUpdatePayload {
   slug?: string | null;
   title?: string | null;
   subtitle?: string | null;
+  media_url?: string | null;
   masque?: boolean | null;
 }
 
@@ -72,6 +75,15 @@ export function updateWorld(
   return apiFetch<ApiWorld>(`/worlds/${id}`, {
     method: "PATCH",
     body: JSON.stringify(payload),
+  });
+}
+
+export function uploadWorldMedia(id: number, file: File): Promise<ApiWorld> {
+  const formData = new FormData();
+  formData.append("file", file);
+  return apiFetch<ApiWorld>(`/worlds/${id}/upload`, {
+    method: "POST",
+    body: formData,
   });
 }
 

@@ -6,6 +6,7 @@ export interface ApiFragment {
   name: string;
   slug: string;
   description: string | null;
+  media_url: string | null;
   world_id: number;
   masque: boolean;
   world?: ApiWorldSummary | null;
@@ -15,6 +16,7 @@ export interface ApiFragmentCreatePayload {
   name: string;
   slug?: string | null;
   description?: string | null;
+  media_url?: string | null;
   world_id: number;
   masque?: boolean;
 }
@@ -23,6 +25,7 @@ export interface ApiFragmentUpdatePayload {
   name?: string | null;
   slug?: string | null;
   description?: string | null;
+  media_url?: string | null;
   world_id?: number | null;
   masque?: boolean | null;
 }
@@ -83,6 +86,18 @@ export function updateFragment(
   return apiFetch<ApiFragment>(`/fragments/${id}`, {
     method: "PATCH",
     body: JSON.stringify(payload),
+  });
+}
+
+export function uploadFragmentMedia(
+  id: number,
+  file: File
+): Promise<ApiFragment> {
+  const formData = new FormData();
+  formData.append("file", file);
+  return apiFetch<ApiFragment>(`/fragments/${id}/upload`, {
+    method: "POST",
+    body: formData,
   });
 }
 

@@ -315,6 +315,8 @@ export function mapApiFragmentsToSpecs(
   });
 }
 
+const IMAGE_EXT_REGEX = /\.(?:jpe?g|png|webp|gif|avif)(?:\?.*)?$/i;
+
 export function mapApiWorldsToWorldItems(apiWorlds: ApiWorld[]): WorldItem[] {
   const visibleWorlds = apiWorlds.filter((world) => !Boolean(world.masque));
   const total = visibleWorlds.length;
@@ -325,6 +327,10 @@ export function mapApiWorldsToWorldItems(apiWorlds: ApiWorld[]): WorldItem[] {
     const theme = VISUAL_THEMES[themeIndex];
     const layout = computePortalLayout(index, total);
     const paddedIndex = String(index + 1).padStart(2, "0");
+    const uploadedImage =
+      world.media_url && IMAGE_EXT_REGEX.test(world.media_url)
+        ? world.media_url
+        : null;
 
     return {
       dbId: world.id,
@@ -335,7 +341,7 @@ export function mapApiWorldsToWorldItems(apiWorlds: ApiWorld[]): WorldItem[] {
       title: world.title,
       subtitle: world.subtitle?.trim() ?? "",
       masque: Boolean(world.masque),
-      imageUrl: theme.imageUrl,
+      imageUrl: uploadedImage ?? theme.imageUrl,
       basePosition: layout.basePosition,
       baseRotation: layout.baseRotation,
       scale: layout.scale,

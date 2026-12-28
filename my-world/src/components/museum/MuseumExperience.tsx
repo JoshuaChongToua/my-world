@@ -65,7 +65,11 @@ export function MuseumExperience({ worldSlug }: MuseumExperienceProps) {
         });
         setFragments(
           mapApiFragmentsToMuseumItems(apiFragments, (frag) =>
-            resolveFragmentMedia({ slug: frag.slug, world_id: frag.world_id })
+            resolveFragmentMedia({
+              slug: frag.slug,
+              world_id: frag.world_id,
+              media_url: frag.media_url,
+            })
           )
         );
       })
