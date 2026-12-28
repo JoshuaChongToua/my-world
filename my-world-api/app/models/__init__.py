@@ -1,3 +1,5 @@
 from app.models.world import World
 
-__all__ = ["World"]
+from app.models.fragment import Fragment
+
+__all__ = ["World", "Fragment"]

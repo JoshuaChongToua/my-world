@@ -40,6 +40,8 @@ services:
       - "${API_PORT:-8000}:8000"
     volumes:
       - ./app:/code/app
+      - ./alembic:/code/alembic
+      - ./alembic.ini:/code/alembic.ini
     depends_on:
       db:
         condition: service_healthy

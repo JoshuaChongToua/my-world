@@ -1,3 +1,5 @@
 from app.schemas.world import WorldBase, WorldCreate, WorldOut, WorldUpdate
 
-__all__ = ["WorldBase", "WorldCreate", "WorldUpdate", "WorldOut"]
+from app.schemas.fragment import FragmentBase, FragmentCreate, FragmentOut, FragmentUpdate
+
+__all__ = ["WorldBase", "WorldCreate", "WorldUpdate", "WorldOut", "FragmentBase", "FragmentCreate", "FragmentUpdate", "FragmentOut"]

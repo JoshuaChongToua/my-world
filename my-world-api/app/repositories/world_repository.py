@@ -1,33 +1,37 @@
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import selectinload
 
 from app.models.world import World
+from app.repositories.base_repository import BaseRepository
 from app.schemas.world import WorldCreate, WorldUpdate
 
 
-class WorldRepository:
-    def __init__(self, db: Session) -> None:
-        self.db = db
+class WorldRepository(BaseRepository[World, WorldCreate, WorldUpdate]):
+    model = World
 
-    def get_all(self) -> list[World]:
-        return self.db.query(World).order_by(World.id.asc()).all()
+    def get_all(
+        self,
+        *,
+        masque: bool | None = None,
+        skip: int = 0,
+        limit: int = 100,
+    ) -> list[World]:
+        query = self.db.query(World).options(selectinload(World.fragments))
+        if masque is not None:
+            query = query.filter(World.masque == masque)
+        return query.order_by(World.id.asc()).offset(skip).limit(limit).all()
+
+    def get_by_id(self, item_id: int) -> World | None:
+        return (
+            self.db.query(World)
+            .options(selectinload(World.fragments))
+            .filter(World.id == item_id)
+            .first()
+        )
 
     def get_by_slug(self, slug: str) -> World | None:
-        return self.db.query(World).filter(World.slug == slug).first()
-
-    def create(self, payload: WorldCreate) -> World:
-        world = World(**payload.model_dump())
-        self.db.add(world)
-        self.db.commit()
-        self.db.refresh(world)
-        return world
-
-    def update(self, world: World, payload: WorldUpdate) -> World:
-        for field, value in payload.model_dump(exclude_unset=True).items():
-            setattr(world, field, value)
-        self.db.commit()
-        self.db.refresh(world)
-        return world
-
-    def delete(self, world: World) -> None:
-        self.db.delete(world)
-        self.db.commit()
+        return (
+            self.db.query(World)
+            .options(selectinload(World.fragments))
+            .filter(World.slug == slug)
+            .first()
+        )

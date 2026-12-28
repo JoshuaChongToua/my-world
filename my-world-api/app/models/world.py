@@ -1,5 +1,5 @@
-from sqlalchemy import Integer, String
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import Integer, String, Boolean, false
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
 
@@ -11,3 +11,7 @@ class World(Base):
     slug: Mapped[str] = mapped_column(String(100), unique=True, index=True, nullable=False)
     title: Mapped[str] = mapped_column(String(150), nullable=False)
     subtitle: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    fragments: Mapped[list["Fragment"]] = relationship(
+        back_populates="world", cascade="all, delete-orphan"
+    )
+    masque: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
