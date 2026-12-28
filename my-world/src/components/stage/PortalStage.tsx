@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fetchWorlds } from "@/lib/api";
+import { useRouter } from "next/navigation";
+import gsap from "gsap";
+import { fetchWorlds } from "@/lib/api/worlds";
 import { MyWorldScene } from "@/lib/webgl/MyWorldScene";
 import {
   DEFAULT_TRANSITION_MODE,
@@ -24,10 +26,14 @@ interface PortalStageProps {
 }
 
 export function PortalStage({ transitionMode }: PortalStageProps) {
+  const router = useRouter();
   const canvasHostRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<MyWorldScene | null>(null);
+  const museumAirlockRef = useRef<HTMLDivElement>(null);
   const phaseRef = useRef<TransitionPhase>("idle");
   const fallbackTimerRef = useRef<number | null>(null);
+  const returnWorldHandledRef = useRef(false);
+  const enteringMuseumRef = useRef(false);
 
   // Strict State Machine: `idle` -> `entering` -> `rift` -> `exiting` -> `idle`
   const [phase, setPhase] = useState<TransitionPhase>("idle");
@@ -67,11 +73,19 @@ export function PortalStage({ transitionMode }: PortalStageProps) {
     setPhase(next);
   }, []);
 
-  // Resolve optional `?transition=particle-vortex|flash-rift` query param on mount
+  // Resolve optional `?transition=particle-vortex|flash-rift` and `?world=<slug>` query params on mount
   useEffect(() => {
     const resolved = resolveTransitionMode(transitionMode);
     setActiveTransitionMode(resolved);
     sceneRef.current?.setTransitionMode(resolved);
+
+    if (typeof window !== "undefined") {
+      const worldParam = new URLSearchParams(window.location.search).get("world");
+      if (worldParam) {
+        setShowPreloader(false);
+        setPreloaderExiting(true);
+      }
+    }
   }, [transitionMode]);
 
   // Fetch Worlds (with nested Fragments) from the FastAPI backend
@@ -80,7 +94,7 @@ export function PortalStage({ transitionMode }: PortalStageProps) {
     setIsSyncing(true);
     setApiError(null);
 
-    fetchWorlds(controller.signal)
+    fetchWorlds({ masque: false, signal: controller.signal })
       .then((apiWorlds) => {
         if (controller.signal.aborted) return;
         const mapped = mapApiWorldsToWorldItems(apiWorlds);
@@ -179,6 +193,23 @@ export function PortalStage({ transitionMode }: PortalStageProps) {
           initialMode
         );
         sceneRef.current = scene;
+        enteringMuseumRef.current = false;
+
+        // If returning from the 3D Museum (`/?world=<slug>`), land directly in that World's Rift View
+        const returnWorldParam =
+          typeof window !== "undefined"
+            ? new URLSearchParams(window.location.search).get("world")
+            : null;
+        if (returnWorldParam && !returnWorldHandledRef.current) {
+          const matched = worlds.find((w) => w.slug === returnWorldParam);
+          if (matched) {
+            returnWorldHandledRef.current = true;
+            setActiveWorldId(matched.id);
+            scene.openRiftDirectly(matched.id);
+            updatePhase("rift");
+            window.history.replaceState({}, "", "/");
+          }
+        }
       } catch {
         if (!disposed) setSceneReady(true);
       }
@@ -252,6 +283,40 @@ export function PortalStage({ transitionMode }: PortalStageProps) {
     sceneRef.current?.pulseRift();
   }, []);
 
+  const handleEnterMuseum = useCallback(
+    (fragmentSlug?: string) => {
+      if (enteringMuseumRef.current) return;
+      const targetWorld =
+        worlds.find((w) => w.id === activeWorldId) ?? worlds[0];
+      if (!targetWorld) return;
+
+      enteringMuseumRef.current = true;
+      const query = fragmentSlug
+        ? `?fragment=${encodeURIComponent(fragmentSlug)}`
+        : "";
+      const museumUrl = `/worlds/${encodeURIComponent(targetWorld.slug)}/museum${query}`;
+
+      const overlay = museumAirlockRef.current;
+      if (overlay) {
+        gsap.killTweensOf(overlay);
+        gsap.fromTo(
+          overlay,
+          { opacity: 0, display: "block" },
+          { opacity: 1, duration: 0.56, delay: 0.14, ease: "power2.in" }
+        );
+      }
+
+      if (sceneRef.current) {
+        sceneRef.current.surgeIntoMuseum(() => {
+          router.push(museumUrl);
+        });
+      } else {
+        router.push(museumUrl);
+      }
+    },
+    [activeWorldId, router, worlds]
+  );
+
   const isStageHudVisible =
     (!showPreloader || preloaderExiting) && (phase === "idle" || phase === "exiting");
 
@@ -314,8 +379,17 @@ export function PortalStage({ transitionMode }: PortalStageProps) {
           onWorldFragmentsLoaded={handleWorldFragmentsLoaded}
           onReturnToStage={handleReturnToStage}
           onPulseRift={handlePulseRift}
+          onEnterMuseum={handleEnterMuseum}
         />
       )}
+
+      {/* Smooth Cosmic Airlock Curtain when diving from Rift View into the 3D Museum */}
+      <div
+        ref={museumAirlockRef}
+        style={{ display: "none", opacity: 0 }}
+        className="pointer-events-none fixed inset-0 z-50 bg-[#020106]"
+        aria-hidden="true"
+      />
     </main>
   );
 }

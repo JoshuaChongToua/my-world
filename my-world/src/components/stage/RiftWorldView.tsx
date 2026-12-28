@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import gsap from "gsap";
-import { fetchWorldFragments } from "@/lib/api";
+import { fetchWorldFragments } from "@/lib/api/fragments";
 import { PortalTransitionMode, TransitionPhase } from "@/lib/transitionConfig";
 import {
   findWorldById,
@@ -27,6 +27,7 @@ interface RiftWorldViewProps {
   ) => void;
   onReturnToStage: () => void;
   onPulseRift: () => void;
+  onEnterMuseum: (fragmentSlug?: string) => void;
 }
 
 /**
@@ -46,6 +47,7 @@ export function RiftWorldView({
   onWorldFragmentsLoaded,
   onReturnToStage,
   onPulseRift,
+  onEnterMuseum,
 }: RiftWorldViewProps) {
   const hudLayerRef = useRef<HTMLDivElement>(null);
   const calloutSvgRef = useRef<SVGSVGElement>(null);
@@ -196,10 +198,7 @@ export function RiftWorldView({
   const handleEnterWorld = () => {
     onPulseRift();
     setEnteringFeedback(true);
-    if (fragments.length > 0 && selectedFragmentId === null) {
-      onSelectFragment(fragments[0].id);
-    }
-    window.setTimeout(() => setEnteringFeedback(false), 1600);
+    onEnterMuseum();
   };
 
   if (!activeWorld) {
@@ -334,7 +333,7 @@ export function RiftWorldView({
           </h1>
         </div>
 
-        {/* Lower-Right "Enter world ↗" Callout */}
+        {/* Lower-Right "Enter museum ↗" Callout */}
         <div className="rift-animate pointer-events-auto absolute left-[71.5%] top-[74.5%] sm:left-[72%]">
           <button
             type="button"
@@ -342,7 +341,7 @@ export function RiftWorldView({
             className="group flex items-center gap-2 font-serif text-[19px] italic tracking-[0.02em] text-white/92 transition-all duration-300 hover:text-white focus:outline-none sm:text-[23px] cursor-pointer"
           >
             <span className="transition-transform duration-300 group-hover:translate-x-0.5">
-              {enteringFeedback ? "Opening dimension…" : "Enter world"}
+              {enteringFeedback ? "Entrée dans le musée…" : "Entrer dans le musée"}
             </span>
             <span className="text-[16px] not-italic text-white/80 transition-transform duration-300 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 sm:text-[18px]">
               ↗
@@ -377,6 +376,16 @@ export function RiftWorldView({
                   {selectedFragment.description}
                 </p>
               )}
+              <div className="mt-3 pt-2.5 border-t border-white/10">
+                <button
+                  type="button"
+                  onClick={() => onEnterMuseum(selectedFragment.slug)}
+                  className="inline-flex items-center gap-1.5 font-[var(--font-space)] text-[10px] uppercase tracking-[0.2em] text-cyan-200/85 transition-colors hover:text-white cursor-pointer"
+                >
+                  <span>Explorer ce fragment dans le musée 3D</span>
+                  <span aria-hidden="true">↗</span>
+                </button>
+              </div>
             </div>
           )}
 

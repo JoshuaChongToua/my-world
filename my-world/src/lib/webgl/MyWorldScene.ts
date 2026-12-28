@@ -575,6 +575,85 @@ export class MyWorldScene {
     );
   }
 
+  /**
+   * Opens directly into a World's Rift View (used when returning cleanly from the 3D Museum).
+   */
+  public openRiftDirectly(worldId: string) {
+    if (this.disposed) return;
+    const target = findWorldById(this.worlds, worldId);
+    if (!target) return;
+
+    this.clearSafetyTimer();
+    this.killAllTransitionTweens();
+
+    this.phase = "rift";
+    this.activePortalId = target.id;
+    this.applyRiftWorldImmediate(target.id, true, 1);
+
+    this.backdrop.uniforms.uRiftMode.value = 1;
+    this.centralSphere.uniforms.uOpacity.value = 0;
+    this.ambientDust.uniforms.uOpacity.value = 0;
+    this.sceneReveal.value = 0;
+    this.portals.forEach((p) => {
+      p.uniforms.uReveal.value = 0;
+      p.mesh.visible = false;
+    });
+
+    this.camTransitionLook.set(0, 0, 0);
+    this.camTransitionOffset.set(0, 0, 7.6 - this.baseCameraZ);
+    this.riftPos.x = 0;
+    this.riftPos.y = -0.02;
+    this.riftPos.z = 0.45;
+    this.riftBaseScale.value = 1.0;
+    this.fragmentSpread.value = 1.0;
+
+    this.riftPortal.mesh.visible = true;
+    this.riftPortal.uniforms.uReveal.value = 1;
+    this.riftPortal.uniforms.uOpenProgress.value = 1;
+    this.riftSparks.points.visible = true;
+    this.riftSparks.uniforms.uReveal.value = 1;
+    this.riftSparks.uniforms.uVortexDisperse.value = 0;
+  }
+
+  /**
+   * Uses the live dimensional rift as an immersive airlock surge before entering the 3D Museum.
+   */
+  public surgeIntoMuseum(onComplete: () => void) {
+    if (this.disposed) {
+      onComplete();
+      return;
+    }
+
+    this.killAllTransitionTweens();
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      onComplete();
+    };
+
+    const safety = window.setTimeout(finish, 900);
+
+    const tl = gsap.timeline({
+      onComplete: () => {
+        window.clearTimeout(safety);
+        finish();
+      },
+    });
+    this.activeTimeline = tl;
+
+    tl.to(this.riftPortal.uniforms.uPulse, { value: 1.35, duration: 0.45, ease: "power2.in" }, 0);
+    tl.to(this.riftBaseScale, { value: 2.35, duration: 0.62, ease: "power3.in" }, 0);
+    tl.to(
+      this.camTransitionOffset,
+      { z: this.camTransitionOffset.z - 2.6, duration: 0.62, ease: "power3.in" },
+      0
+    );
+    this.fragmentSlots.forEach(({ slot }) => {
+      tl.to(slot.uniforms.uReveal, { value: 0, duration: 0.35, ease: "power2.in" }, 0);
+    });
+  }
+
   private runEntranceChoreography() {
     gsap.to(this.sceneReveal, {
       value: 1,

@@ -1,4 +1,5 @@
-import type { ApiFragment, ApiWorld } from "./api";
+import type { ApiFragment } from "./api/fragments";
+import type { ApiWorld } from "./api/worlds";
 
 export interface WorldFragmentSpec {
   id: number;
@@ -21,6 +22,7 @@ export interface WorldItem {
   code: string; // e.g. "WORLD 01 / 04"
   title: string;
   subtitle: string;
+  masque: boolean;
   imageUrl: string;
   basePosition: [number, number, number];
   baseRotation: [number, number, number];
@@ -272,7 +274,21 @@ function resolveThemeIndex(slug: string, index: number): number {
   const normalized = slug.trim().toLowerCase();
   const matched = VISUAL_THEMES.findIndex((t) => t.slug === normalized);
   if (matched !== -1) return matched;
-  return index % VISUAL_THEMES.length;
+  return Math.abs(index) % VISUAL_THEMES.length;
+}
+
+export function resolveWorldPalette(
+  slug: string,
+  fallbackIndex = 0
+): {
+  primaryColor: [number, number, number];
+  secondaryColor: [number, number, number];
+} {
+  const theme = VISUAL_THEMES[resolveThemeIndex(slug, fallbackIndex)];
+  return {
+    primaryColor: theme.primaryColor,
+    secondaryColor: theme.secondaryColor,
+  };
 }
 
 export function mapApiFragmentsToSpecs(
@@ -280,7 +296,7 @@ export function mapApiFragmentsToSpecs(
   themeIndex: number
 ): WorldFragmentSpec[] {
   const theme = VISUAL_THEMES[themeIndex % VISUAL_THEMES.length];
-  const visibleFragments = apiFragments.filter((frag) => !frag.masque);
+  const visibleFragments = apiFragments.filter((frag) => !Boolean(frag.masque));
 
   return visibleFragments.map((frag, fragIndex) => {
     const uvRect = theme.fragmentRects[fragIndex % theme.fragmentRects.length];
@@ -291,7 +307,7 @@ export function mapApiFragmentsToSpecs(
       slug: frag.slug,
       name: frag.name,
       description: frag.description?.trim() ?? "",
-      masque: frag.masque,
+      masque: Boolean(frag.masque),
       label: frag.name,
       uvRect,
       tint,
@@ -300,10 +316,11 @@ export function mapApiFragmentsToSpecs(
 }
 
 export function mapApiWorldsToWorldItems(apiWorlds: ApiWorld[]): WorldItem[] {
-  const total = apiWorlds.length;
+  const visibleWorlds = apiWorlds.filter((world) => !Boolean(world.masque));
+  const total = visibleWorlds.length;
   const paddedTotal = String(Math.max(total, 1)).padStart(2, "0");
 
-  return apiWorlds.map((world, index) => {
+  return visibleWorlds.map((world, index) => {
     const themeIndex = resolveThemeIndex(world.slug, index);
     const theme = VISUAL_THEMES[themeIndex];
     const layout = computePortalLayout(index, total);
@@ -317,6 +334,7 @@ export function mapApiWorldsToWorldItems(apiWorlds: ApiWorld[]): WorldItem[] {
       code: `WORLD ${paddedIndex} / ${paddedTotal}`,
       title: world.title,
       subtitle: world.subtitle?.trim() ?? "",
+      masque: Boolean(world.masque),
       imageUrl: theme.imageUrl,
       basePosition: layout.basePosition,
       baseRotation: layout.baseRotation,
