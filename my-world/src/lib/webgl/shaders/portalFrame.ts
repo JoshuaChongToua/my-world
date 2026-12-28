@@ -1,9 +1,8 @@
 import * as THREE from "three";
 import { GLSL_NOISE_COMMON } from "./noise.glsl";
-import { WORLDS, WorldItem } from "../../worlds";
+import type { WorldItem } from "../../worlds";
 
 export type PortalConfig = WorldItem;
-export const PORTAL_CONFIGS: PortalConfig[] = WORLDS;
 
 const portalVertexShader = /* glsl */ `
 varying vec2 vUv;
@@ -19,9 +18,11 @@ void main() {
 }
 `;
 
-// Clean Glass Portal Viewport + Crackling Electric Border
-// Zero colored click halo / flash inside the frame: during dive-in (uDiveProgress -> 1),
-// the artwork stays razor-sharp, crisp, and completely free of color overlays as you enter it.
+// Crisp Glass Portal Viewport supporting BOTH non-blur transition modes:
+//  1) flash-rift (`uImplodeProgress`): borders implode horizontally into a razor-sharp
+//     electric violet/magenta/cyan vertical slit while keeping the interior image un-stretched.
+//  2) particle-vortex (`uDissolveProgress`): organic FBM disintegration into glowing edges
+//     as GPU vortex particles pull the frame into the central singularity.
 const portalFragmentShader = /* glsl */ `
 precision highp float;
 
@@ -32,7 +33,8 @@ varying vec3 vViewDir;
 uniform sampler2D uTexture;
 uniform float uTime;
 uniform float uHover;
-uniform float uDiveProgress;
+uniform float uImplodeProgress;  // 0..1 for flash-rift horizontal implosion into vertical electric slit
+uniform float uDissolveProgress; // 0..1 for particle-vortex organic disintegration
 uniform float uReveal;
 uniform float uRiftSeed;
 uniform vec2 uLocalPointer;
@@ -51,43 +53,45 @@ void main() {
   vec2 aspect = vec2(1.56, 1.0);
   vec2 p = (vUv - 0.5) * aspect;
 
-  // Slightly widen viewport opening smoothly as user dives through the portal
-  float diveEase = smoothstep(0.0, 1.0, uDiveProgress);
-  vec2 boxHalf = mix(vec2(0.585, 0.368), vec2(0.76, 0.49), diveEase);
-  float cornerRadius = mix(0.052, 0.012, diveEase);
+  vec2 baseHalf = vec2(0.585, 0.368);
+
+  float implode = smoothstep(0.0, 1.0, uImplodeProgress);
+  float slitHalfY = mix(baseHalf.y, 0.485, smoothstep(0.10, 1.0, implode));
+  float yNorm = clamp(abs(p.y) / max(slitHalfY, 0.001), 0.0, 1.0);
+  float tipTaper = mix(1.0, sqrt(max(0.0, 1.0 - yNorm * yNorm)), smoothstep(0.42, 0.96, implode));
+  vec2 boxHalf = vec2(
+    mix(baseHalf.x, 0.011, pow(implode, 1.18)) * mix(1.0, 0.35 + 0.65 * tipTaper, smoothstep(0.45, 1.0, implode)),
+    slitHalfY
+  );
+  float cornerRadius = mix(0.052, 0.004, implode);
 
   float angle = atan(p.y, p.x);
-  float sd = sdRoundedBox(p, boxHalf, cornerRadius);
+  float sdBox = sdRoundedBox(p, boxHalf, cornerRadius);
+  vec2 slitRadii = vec2(0.013, slitHalfY);
+  float sdTear = (length(p / slitRadii) - 1.0) * 0.055;
+  float tearBlend = smoothstep(0.55, 0.98, implode);
+  float sd = mix(sdBox, sdTear, tearBlend);
 
   float insideMask = smoothstep(0.005, -0.005, sd);
   float bevelDist = abs(sd);
 
-  // Calm hover FX smoothly to zero during dive so interior image stays 100% crisp & pure
-  float activeHover = uHover * (1.0 - smoothstep(0.0, 0.35, uDiveProgress));
+  float transitionActive = max(uImplodeProgress, uDissolveProgress);
+  float activeHover = uHover * (1.0 - smoothstep(0.0, 0.25, transitionActive));
 
-  // --- 1. CRISP INNER GLASS VIEWPORT & SCENE PHOTOGRAPHY ---
-  vec2 innerUv = (p / (boxHalf * 2.0)) + 0.5;
-
-  // Subtle hover zoom + gentle forward immersion zoom inside the image during dive
-  float zoom = 1.0 + activeHover * 0.06 + diveEase * 0.14;
+  vec2 innerUv = (p / (baseHalf * 2.0)) + 0.5;
+  float zoom = 1.0 + activeHover * 0.06;
   vec2 texUv = (innerUv - 0.5) / zoom + 0.5;
-  texUv += uInternalParallax * (0.036 * (1.0 - diveEase));
-
-  // Subtle radial perspective tunnel stretch ONLY at outer edges during peak dive
-  vec2 centered = texUv - 0.5;
-  float r2 = dot(centered, centered);
-  texUv += centered * (r2 * 0.16 * smoothstep(0.2, 1.0, diveEase));
+  texUv += uInternalParallax * (0.036 * (1.0 - transitionActive));
 
   vec2 toPtr = innerUv - uLocalPointer;
   float ptrDist = length(toPtr);
   float ptrRipple = exp(-ptrDist * 5.6) * activeHover;
-  float edgeRefract = smoothstep(-0.055, 0.0, sd) * insideMask * (1.0 - diveEase);
+  float edgeRefract = smoothstep(-0.055, 0.0, sd) * insideMask * (1.0 - transitionActive);
 
   vec2 refractOffset = normalize(p + 1e-4) * edgeRefract * (0.009 + activeHover * 0.012)
                      + normalize(toPtr + 1e-4) * ptrRipple * 0.014;
 
-  // Subtle glass chromatic edge shift on hover ONLY — completely disabled during dive-in
-  float chroma = (0.0012 + edgeRefract * 0.0042 + activeHover * 0.0068 + ptrRipple * 0.0075) * (1.0 - diveEase);
+  float chroma = (0.0012 + edgeRefract * 0.0042 + activeHover * 0.0068 + ptrRipple * 0.0075) * (1.0 - transitionActive);
   vec2 chromaDir = normalize(p + 1e-4) * chroma;
 
   vec2 uvR = clamp(texUv + refractOffset + chromaDir, 0.002, 0.998);
@@ -100,75 +104,86 @@ void main() {
     texture2D(uTexture, uvB).b
   );
 
-  // Subtle specular glass gleam at rest/hover; fades cleanly during dive so image has zero color overlay
   float diagGleam = exp(-pow((innerUv.x * 0.72 + innerUv.y * 0.55 - 0.62 - uLocalPointer.x * 0.16) * 6.5, 2.0));
   float glassFresnel = pow(1.0 - clamp(abs(dot(vNormalDir, vViewDir)), 0.0, 1.0), 3.0);
   vec3 glassTint = mix(uPrimaryColor, uSecondaryColor, 0.45);
-  sceneCol += glassTint * (diagGleam * (0.024 + activeHover * 0.052) + glassFresnel * 0.032 + ptrRipple * 0.055) * (1.0 - diveEase);
+  sceneCol += glassTint * (diagGleam * (0.024 + activeHover * 0.052) + glassFresnel * 0.032 + ptrRipple * 0.055) * (1.0 - transitionActive);
 
-  float innerBezel = smoothstep(-0.045, 0.0, sd) * (1.0 - diveEase);
+  float innerBezel = smoothstep(-0.045, 0.0, sd) * (1.0 - transitionActive);
   sceneCol *= mix(1.0, 0.85, innerBezel * 0.65);
 
-  // --- 2. RAZOR-SHARP CRACKLING ELECTRIC BORDER (recedes cleanly out of frame during dive) ---
-  float borderKeep = 1.0 - smoothstep(0.28, 0.78, uDiveProgress);
+  float interiorVisibility = insideMask * (1.0 - smoothstep(0.55, 0.92, implode));
+
+  float t = uTime * (1.25 + activeHover * 0.7 + implode * 1.35);
+
+  float plasmaNoiseA = snoise(vec3(p * 8.5 + vec2(uRiftSeed, 0.0), t * 0.68)) * 0.016
+                     + snoise(vec3(p * 22.0, t * 1.55 + uRiftSeed)) * 0.007;
+  float plasmaNoiseB = snoise(vec3(p * 10.5 - vec2(0.0, uRiftSeed), -t * 0.85)) * 0.022
+                     + snoise(vec3(p * 28.0, t * 2.0 - uRiftSeed)) * 0.006;
+
+  float ampScale = 1.0 + activeHover * 0.52 + implode * 0.65;
+  float distArcA = abs(sd + plasmaNoiseA * ampScale);
+  float distArcB = abs(sd + plasmaNoiseB * ampScale * 1.15);
+
+  float crispRim = exp(-bevelDist * mix(260.0, 130.0, implode));
+  float arcCoreA = exp(-distArcA * mix(210.0, 125.0, implode));
+  float arcGlowA = exp(-distArcA * mix(44.0, 24.0, implode));
+  float arcCoreB = exp(-distArcB * 235.0) * smoothstep(-0.15, 0.55, snoise(vec3(p * 5.0, t * 0.6)));
+  float arcGlowB = exp(-distArcB * mix(38.0, 22.0, implode));
+
+  float outerBand = smoothstep(0.0, 0.022, sd) * smoothstep(0.125 + implode * 0.08, 0.014, sd);
+  float wispField = fbm3(vec3(p * 6.5 + vec2(uRiftSeed, -uTime * 0.16), uTime * 0.30));
+  float outerWisp = outerBand * smoothstep(0.14, 0.68, wispField) * (0.34 + activeHover * 0.42 + implode * 0.65);
+
+  float colorWave = 0.5 + 0.5 * sin(angle * 2.0 + uRiftSeed + uTime * 0.4);
+  vec3 colA = mix(uPrimaryColor, uSecondaryColor, colorWave);
+  vec3 colB = mix(uSecondaryColor, uPrimaryColor, colorWave);
+  vec3 riftMagenta = vec3(0.86, 0.09, 0.66);
+  vec3 violetCore = vec3(0.36, 0.07, 0.85);
+  vec3 iceCore = vec3(1.15, 0.92, 1.12);
+
+  float riftPaletteMix = smoothstep(0.45, 0.98, implode);
+  colA = mix(colA, riftMagenta, riftPaletteMix * 0.82);
+  colB = mix(colB, violetCore, riftPaletteMix * 0.72);
+
+  float slitEnergy = 1.0 + activeHover * 0.52 + implode * 0.82;
   vec3 borderCol = vec3(0.0);
-  float borderAlpha = 0.0;
+  borderCol += mix(mix(uPrimaryColor, riftMagenta, riftPaletteMix), iceCore, 0.52 + implode * 0.25) * crispRim * 0.72 * slitEnergy;
+  borderCol += mix(colA, violetCore, implode * 0.35) * arcGlowA * 0.42 * slitEnergy;
+  borderCol += mix(colA, iceCore, 0.55 + implode * 0.22) * arcCoreA * 1.02 * slitEnergy;
+  borderCol += colB * arcGlowB * 0.32 * slitEnergy;
+  borderCol += mix(colB, iceCore, 0.48) * arcCoreB * 0.88 * slitEnergy;
+  borderCol += mix(uSecondaryColor, riftMagenta, 0.45 + riftPaletteMix * 0.35) * outerWisp * 0.55;
 
-  if (borderKeep > 0.002) {
-    float t = uTime * (1.25 + activeHover * 0.7);
+  float dissolveMask = 1.0;
+  vec3 dissolveEdgeCol = vec3(0.0);
+  if (uDissolveProgress > 0.002) {
+    float n = fbm3(vec3(p * 5.2 + uRiftSeed, uTime * 0.35)) * 0.5 + 0.5;
+    float radialBias = length(p / baseHalf) * 0.35;
+    float field = clamp(n * 0.75 + (1.0 - radialBias) * 0.25, 0.0, 1.0);
+    float cutoff = uDissolveProgress * 1.18 - 0.06;
 
-    float plasmaNoiseA = snoise(vec3(p * 8.5 + vec2(uRiftSeed, 0.0), t * 0.68)) * 0.016
-                       + snoise(vec3(p * 22.0, t * 1.55 + uRiftSeed)) * 0.007;
-    float plasmaNoiseB = snoise(vec3(p * 10.5 - vec2(0.0, uRiftSeed), -t * 0.85)) * 0.022
-                       + snoise(vec3(p * 28.0, t * 2.0 - uRiftSeed)) * 0.006;
-
-    float ampScale = 1.0 + activeHover * 0.52;
-    float distArcA = abs(sd + plasmaNoiseA * ampScale);
-    float distArcB = abs(sd + plasmaNoiseB * ampScale * 1.15);
-
-    float crispRim = exp(-bevelDist * 260.0);
-    float arcCoreA = exp(-distArcA * 210.0);
-    float arcGlowA = exp(-distArcA * 44.0);
-    float arcCoreB = exp(-distArcB * 235.0) * smoothstep(-0.15, 0.55, snoise(vec3(p * 5.0, t * 0.6)));
-    float arcGlowB = exp(-distArcB * 38.0);
-
-    float outerBand = smoothstep(0.0, 0.022, sd) * smoothstep(0.125, 0.014, sd);
-    float wispField = fbm3(vec3(p * 6.5 + vec2(uRiftSeed, -uTime * 0.16), uTime * 0.30));
-    float outerWisp = outerBand * smoothstep(0.14, 0.68, wispField) * (0.34 + activeHover * 0.42);
-
-    float colorWave = 0.5 + 0.5 * sin(angle * 2.0 + uRiftSeed + uTime * 0.4);
-    vec3 colA = mix(uPrimaryColor, uSecondaryColor, colorWave);
-    vec3 colB = mix(uSecondaryColor, uPrimaryColor, colorWave);
-    vec3 iceCore = vec3(0.75, 0.92, 1.0);
-
-    float energyIntensity = (1.0 + activeHover * 0.52) * borderKeep;
-    borderCol += mix(uPrimaryColor, iceCore, 0.45) * crispRim * 0.72 * energyIntensity;
-    borderCol += colA * arcGlowA * 0.38 * energyIntensity;
-    borderCol += mix(colA, iceCore, 0.52) * arcCoreA * 1.05 * energyIntensity;
-    borderCol += colB * arcGlowB * 0.30 * energyIntensity;
-    borderCol += mix(colB, iceCore, 0.48) * arcCoreB * 0.90 * energyIntensity;
-    borderCol += mix(uSecondaryColor, uPrimaryColor, 0.3) * outerWisp * 0.55 * borderKeep;
-
-    borderAlpha = clamp(
-      crispRim * 0.92
-      + arcCoreA * 0.96
-      + arcGlowA * 0.55
-      + arcCoreB * 0.88
-      + arcGlowB * 0.45
-      + outerWisp * 0.52,
-      0.0,
-      1.0
-    ) * borderKeep;
+    dissolveMask = smoothstep(cutoff - 0.08, cutoff + 0.08, field);
+    float burnEdge = smoothstep(cutoff - 0.14, cutoff, field) * smoothstep(cutoff + 0.10, cutoff, field);
+    dissolveEdgeCol = mix(uSecondaryColor, uPrimaryColor, n) * burnEdge * 1.85;
   }
 
-  float edgeFade = mix(
-    smoothstep(0.50, 0.44, abs(vUv.x - 0.5)) * smoothstep(0.50, 0.42, abs(vUv.y - 0.5)),
-    1.0,
-    diveEase
-  );
+  float edgeFade = smoothstep(0.50, 0.44, abs(vUv.x - 0.5)) * smoothstep(0.50, 0.42, abs(vUv.y - 0.5));
 
-  vec3 finalCol = sceneCol * insideMask + borderCol * edgeFade;
-  float finalAlpha = clamp(max(insideMask * 0.99, borderAlpha * edgeFade), 0.0, 1.0) * uReveal;
+  vec3 finalCol = (sceneCol * interiorVisibility + borderCol * edgeFade) * dissolveMask + dissolveEdgeCol * max(insideMask, edgeFade * 0.5);
+  float borderAlpha = clamp(
+    crispRim * 0.94
+    + arcCoreA * 0.96
+    + arcGlowA * 0.58
+    + arcCoreB * 0.88
+    + arcGlowB * 0.48
+    + outerWisp * 0.55,
+    0.0,
+    1.0
+  ) * edgeFade;
+
+  float baseAlpha = max(interiorVisibility * 0.99, borderAlpha);
+  float finalAlpha = clamp(max(baseAlpha * dissolveMask, length(dissolveEdgeCol) * 0.45), 0.0, 1.0) * uReveal;
   if (finalAlpha < 0.004) discard;
 
   gl_FragColor = vec4(finalCol, finalAlpha);
@@ -183,7 +198,8 @@ export interface PortalInstance {
     uTexture: { value: THREE.Texture };
     uTime: { value: number };
     uHover: { value: number };
-    uDiveProgress: { value: number };
+    uImplodeProgress: { value: number };
+    uDissolveProgress: { value: number };
     uReveal: { value: number };
     uRiftSeed: { value: number };
     uLocalPointer: { value: THREE.Vector2 };
@@ -197,9 +213,9 @@ export interface PortalInstance {
     hoverScale: number;
     hoverZ: number;
     isHovered: boolean;
-    // Dive transition overrides
-    diveOffset: THREE.Vector3;
-    diveScale: number;
+    transitionOffset: THREE.Vector3;
+    transitionScale: number;
+    transitionScaleY: number;
   };
   dispose: () => void;
 }
@@ -219,7 +235,8 @@ export function createPortalInstance(
     uTexture: { value: texture },
     uTime: { value: 0 },
     uHover: { value: 0 },
-    uDiveProgress: { value: 0 },
+    uImplodeProgress: { value: 0 },
+    uDissolveProgress: { value: 0 },
     uReveal: { value: 0 },
     uRiftSeed: { value: config.riftSeed },
     uLocalPointer: { value: new THREE.Vector2(0.5, 0.5) },
@@ -260,8 +277,9 @@ export function createPortalInstance(
     hoverScale: 1.0,
     hoverZ: 0.0,
     isHovered: false,
-    diveOffset: new THREE.Vector3(0, 0, 0),
-    diveScale: 1.0,
+    transitionOffset: new THREE.Vector3(0, 0, 0),
+    transitionScale: 1.0,
+    transitionScaleY: 1.0,
   };
 
   const dispose = () => {

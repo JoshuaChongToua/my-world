@@ -19,6 +19,7 @@ varying vec2 vUv;
 uniform float uTime;
 uniform vec2 uResolution;
 uniform vec2 uPointer;
+uniform float uAtmosphereReveal; // 0 = pure shared obsidian void at slit handoff, 1 = full galactic ribbons
 
 ${GLSL_NOISE_COMMON}
 
@@ -33,7 +34,6 @@ void main() {
   vec2 p = (vUv - 0.5) * vec2(aspect, 1.0);
   vec2 sp = p - uPointer * vec2(0.024, 0.016);
 
-  // Pure deep obsidian void (linear space)
   vec3 col = vec3(0.0010, 0.0007, 0.0026);
 
   float t = uTime * 0.05;
@@ -41,26 +41,27 @@ void main() {
   float cloudA = fbm3(vec3(sp * 2.8 + warp * 0.65, t * 0.8 + 3.2));
   float cloudB = fbm3(vec3(sp * 4.6 - warp * 0.55, -t * 0.6 + 7.4));
 
-  // Sweeping S-curve cosmic dust ribbons radiating right & left from the central rift
   float rightRibbon = exp(-pow((sp.y - 0.12 - sin(sp.x * 2.4 - 0.4) * 0.14) * 3.8, 2.0))
                     * smoothstep(0.08, 0.45, sp.x) * smoothstep(1.15, 0.55, sp.x);
   float leftRibbon = exp(-pow((sp.y + 0.04 + sin(sp.x * 2.6 + 0.8) * 0.16) * 3.6, 2.0))
                    * smoothstep(-0.08, -0.42, sp.x) * smoothstep(-1.12, -0.52, sp.x);
   float lowerLeftWisp = exp(-pow((sp.y + 0.30) * 5.2, 2.0)) * smoothstep(-0.15, -0.45, sp.x) * smoothstep(-0.98, -0.55, sp.x);
 
-  // Central vertical glow aura behind the organic tear
   float centralAura = exp(-pow(sp.x * 3.1, 2.0) - pow(sp.y * 1.65, 2.0));
 
   vec3 deepViolet = vec3(0.10, 0.02, 0.26);
   vec3 hotMagenta = vec3(0.56, 0.045, 0.42);
   vec3 icyCyan = vec3(0.025, 0.36, 0.66);
 
-  float dustDensity = smoothstep(-0.22, 0.68, cloudA * 0.72 + cloudB * 0.45);
-  col += deepViolet * (centralAura * 0.42 + (rightRibbon + leftRibbon) * 0.55) * (0.45 + 0.55 * dustDensity);
-  col += hotMagenta * smoothstep(0.05, 0.72, cloudB) * (centralAura * 0.35 + rightRibbon * 0.52 + leftRibbon * 0.48);
-  col += icyCyan * smoothstep(0.10, 0.76, cloudA) * (rightRibbon * 0.58 + lowerLeftWisp * 0.68 + centralAura * 0.24);
+  float atmo = smoothstep(0.0, 1.0, clamp(uAtmosphereReveal, 0.0, 1.0));
+  vec3 handoffAura = vec3(0.075, 0.014, 0.19) * centralAura * 0.42;
 
-  // Fine granular cosmic stardust embedded in the ribbons
+  float dustDensity = smoothstep(-0.22, 0.68, cloudA * 0.72 + cloudB * 0.45);
+  vec3 ribbonCol = vec3(0.0);
+  ribbonCol += deepViolet * (centralAura * 0.42 + (rightRibbon + leftRibbon) * 0.55) * (0.45 + 0.55 * dustDensity);
+  ribbonCol += hotMagenta * smoothstep(0.05, 0.72, cloudB) * (centralAura * 0.35 + rightRibbon * 0.52 + leftRibbon * 0.48);
+  ribbonCol += icyCyan * smoothstep(0.10, 0.76, cloudA) * (rightRibbon * 0.58 + lowerLeftWisp * 0.68 + centralAura * 0.24);
+
   vec2 cell = floor(sp * 150.0);
   vec2 local = fract(sp * 150.0) - 0.5;
   float r = hash21(cell);
@@ -69,11 +70,13 @@ void main() {
     float twinkle = 0.45 + 0.55 * sin(uTime * (1.8 + r * 4.2) + r * 48.0);
     float dotMask = smoothstep(0.24, 0.02, length(local)) * twinkle * inRibbon;
     vec3 tint = mix(vec3(0.28, 0.78, 1.0), vec3(0.95, 0.42, 0.88), fract(r * 23.1));
-    col += tint * dotMask * 0.38;
+    ribbonCol += tint * dotMask * 0.38;
   }
 
   float vig = smoothstep(1.18, 0.28, length(p * vec2(0.84, 1.02)));
-  col *= mix(0.10, 1.0, vig);
+  ribbonCol *= mix(0.10, 1.0, vig);
+
+  col += mix(handoffAura, ribbonCol, atmo);
 
   gl_FragColor = vec4(col, 1.0);
 }
@@ -85,6 +88,7 @@ export function createRiftBackdrop() {
     uTime: { value: 0 },
     uResolution: { value: new THREE.Vector2(1920, 1080) },
     uPointer: { value: new THREE.Vector2(0, 0) },
+    uAtmosphereReveal: { value: 0 },
   };
   const material = new THREE.ShaderMaterial({
     vertexShader: riftBackdropVert,
@@ -115,7 +119,7 @@ precision highp float;
 varying vec2 vUv;
 
 uniform sampler2D uTexture;
-uniform vec4 uUvRect; // xy = minUV, zw = maxUV cropped detail from the active world
+uniform vec4 uUvRect;
 uniform float uTime;
 uniform float uSeed;
 uniform float uReveal;
@@ -127,7 +131,6 @@ ${GLSL_NOISE_COMMON}
 void main() {
   vec2 p = (vUv - 0.5) * 2.0;
 
-  // Organic billowing nebula mask so each detail fragment emerges softly out of cosmic mist
   float n1 = fbm3(vec3(p * 1.9 + uSeed, uTime * 0.14));
   float n2 = fbm3(vec3(p * 3.8 - uSeed, -uTime * 0.18));
   float radial = length(p * vec2(1.02, 1.14)) + n1 * 0.25 + n2 * 0.10;
@@ -135,15 +138,12 @@ void main() {
   float coreMask = smoothstep(0.84, 0.32, radial);
   float rimMist = smoothstep(1.06, 0.56, radial) * smoothstep(0.30, 0.78, radial);
 
-  // Subtle breathing drift inside the cropped detail window of the active world
   vec2 subtleDrift = vec2(sin(uTime * 0.22 + uSeed), cos(uTime * 0.19 + uSeed)) * 0.014;
   vec2 mappedUv = mix(uUvRect.xy, uUvRect.zw, clamp(vUv + subtleDrift, 0.0, 1.0));
   vec3 imgCol = texture2D(uTexture, clamp(mappedUv, 0.002, 0.998)).rgb;
 
-  // Atmospheric depth grading so the central rift stays the vivid focal point
   imgCol *= 0.76;
 
-  // Swirling cosmic mist cradling the active-world fragment
   float dustWisp = smoothstep(-0.10, 0.65, n2 * 0.8 + n1 * 0.5);
   float angle = atan(p.y, p.x);
   vec3 auraCol = mix(uPrimaryColor, uSecondaryColor, 0.5 + 0.5 * sin(angle * 1.6 + uSeed + uTime * 0.24));
@@ -240,10 +240,6 @@ void main() {
 }
 `;
 
-// Organic dimensional rift featuring:
-// - Subtle progressive scale enlargement (~1.00 -> 1.058) when cursor approaches/traverses its rim
-// - Smooth magnetic plasma tracking + subtle energetic undulation pulling the glowing border toward cursor
-// - Always stays centered cleanly inside the viewport
 const riftPortalFrag = /* glsl */ `
 precision highp float;
 varying vec2 vUv;
@@ -253,51 +249,53 @@ uniform sampler2D uPrevTexture;
 uniform float uMorph;
 uniform float uTime;
 uniform float uReveal;
+uniform float uOpenProgress; // 0 = thin electric vertical slit, 1 = full horizontal organic rift
 uniform float uPulse;
 uniform vec2 uPointer;
-uniform vec2 uEdgeCursor;    // smoothed, clamped cursor pos in rift local coordinates
-uniform float uEdgeProximity; // 0..1 proximity weight near the rift boundary
-uniform float uRiftScale;     // 1.0 .. 1.06 subtle enlargement on rim hover/approach
+uniform vec2 uEdgeCursor;
+uniform float uEdgeProximity;
+uniform float uRiftScale;
 
 ${GLSL_NOISE_COMMON}
 
-float riftSDF(vec2 p, float t) {
+float riftSDF(vec2 p, float t, float openFactor) {
   vec2 q = p;
-  q.x += sin(q.y * 2.8 + 0.5) * 0.042;
-  q.x *= 1.0 + 0.14 * smoothstep(-0.4, 0.7, q.y);
+  q.x += sin(q.y * 2.8 + 0.5) * (0.042 * openFactor);
+  q.x *= 1.0 + 0.14 * smoothstep(-0.4, 0.7, q.y) * openFactor;
 
-  vec2 radii = vec2(0.32, 0.60);
+  float rx = mix(0.014, 0.32, smoothstep(0.0, 1.0, openFactor));
+  float ry = mix(0.31, 0.60, smoothstep(0.0, 1.0, openFactor));
+  vec2 radii = vec2(rx, ry);
   float baseDist = length(q / radii) - 1.0;
-  float d = baseDist * 0.36;
+  float d = baseDist * mix(0.11, 0.36, openFactor);
 
-  float warpA = fbm3(vec3(p * 2.5 + vec2(0.0, -t * 0.18), t * 0.15)) * 0.085;
-  float warpB = snoise(vec3(p * 6.2 + vec2(t * 0.12, -t * 0.32), t * 0.25)) * 0.028;
+  float warpScale = mix(0.28, 1.0, openFactor);
+  float warpA = fbm3(vec3(p * 2.5 + vec2(0.0, -t * 0.18), t * 0.15)) * 0.085 * warpScale;
+  float warpB = snoise(vec3(p * 6.2 + vec2(t * 0.12, -t * 0.32), t * 0.25)) * 0.028 * warpScale;
   float warpC = snoise(vec3(p * 14.0, t * 0.55)) * 0.010;
 
   return d + warpA + warpB + warpC;
 }
 
 void main() {
-  // Subtle centered enlargement when cursor nears or sweeps the rift periphery
   vec2 rawP = (vUv - 0.5) * vec2(2.08, 1.94);
   vec2 p = rawP / max(uRiftScale, 1.0);
   float t = uTime;
 
-  // Localized magnetic border pull & living ripple toward cursor direction
+  float openFactor = clamp(uOpenProgress, 0.0, 1.0);
+
   float distToCur = length(p - uEdgeCursor);
-  float rimAttract = exp(-distToCur * 2.15) * uEdgeProximity;
+  float rimAttract = exp(-distToCur * 2.15) * uEdgeProximity * openFactor;
   float rimRipple = sin(distToCur * 11.5 - t * 3.6) * 0.011 * rimAttract;
 
-  // Subtle organic shift of the plasma wall toward the cursor without moving the centered core
-  float sdBase = riftSDF(p, t);
+  float sdBase = riftSDF(p, t, openFactor);
   float sd = sdBase - rimAttract * 0.068 - rimRipple;
 
-  // --- 1. CRISP SELECTED WORLD ARTWORK INSIDE THE TEAR ---
-  float insideMask = smoothstep(0.014, -0.024, sd);
+  float insideMask = smoothstep(0.014, -0.020, sd) * smoothstep(0.08, 0.36, openFactor);
 
   vec2 portalUv = (vUv - 0.5) * vec2(0.68, 1.18) + 0.5;
   portalUv -= uPointer * vec2(0.032, 0.020);
-  float openZoom = mix(1.20, 1.0, smoothstep(0.0, 1.0, uReveal)) + (uRiftScale - 1.0) * 0.55 + uPulse * 0.05;
+  float openZoom = 1.0 + (uRiftScale - 1.0) * 0.55 + uPulse * 0.05;
   portalUv = (portalUv - 0.5) / openZoom + 0.5;
 
   float innerLip = smoothstep(-0.075, 0.0, sd) * insideMask;
@@ -315,18 +313,16 @@ void main() {
 
   worldCol *= mix(1.0, 0.78, innerLip * 0.65);
 
-  // --- 2. BILLOWING DIMENSIONAL PLASMA RIM WITH CURSOR-TRACKING LUMINESCENCE ---
   float angle = atan(p.y, p.x);
-  // Subtle directional pull of plasma flow toward the cursor on the near side
   vec2 pullBias = (uEdgeCursor - p) * (0.12 * rimAttract);
   vec3 flowCoord = vec3((p - pullBias) * 3.4 + vec2(cos(angle), sin(angle)) * (-t * 0.22), t * 0.26);
   float flameWarp = fbm3(flowCoord);
   float flameA = fbm3(vec3((p - pullBias * 0.7) * 4.8 + flameWarp * 0.75, t * 0.34 + 2.1));
   float flameB = fbm3(vec3(p * 8.5 - flameWarp * 0.55, -t * 0.45 + 6.4));
 
-  float flameReach = 0.075 + rimAttract * 0.032;
-  float flameDist = sd - (flameA * flameReach + flameB * 0.032);
-  float outerFlame = smoothstep(0.32 + rimAttract * 0.06, 0.02, flameDist) * smoothstep(-0.045, 0.035, sd);
+  float flameReach = mix(0.025, 0.075, openFactor) + rimAttract * 0.032;
+  float flameDist = sd - (flameA * flameReach + flameB * mix(0.012, 0.032, openFactor));
+  float outerFlame = smoothstep(mix(0.11, 0.32, openFactor) + rimAttract * 0.06, 0.02, flameDist) * smoothstep(-0.045, 0.035, sd);
   float denseWall = exp(-pow((sd - 0.035) * 10.5, 2.0)) * (0.58 + 0.42 * smoothstep(-0.2, 0.65, flameA));
 
   float arcSpeed = 1.0 + rimAttract * 0.35;
@@ -386,6 +382,7 @@ export function createRiftPortal(initialTex: THREE.Texture) {
     uMorph: { value: 1 },
     uTime: { value: 0 },
     uReveal: { value: 0 },
+    uOpenProgress: { value: 0 },
     uPulse: { value: 0 },
     uPointer: { value: new THREE.Vector2(0, 0) },
     uEdgeCursor: { value: new THREE.Vector2(0, 0) },
@@ -418,6 +415,7 @@ attribute vec3 aColor;
 uniform float uTime;
 uniform float uPixelRatio;
 uniform float uReveal;
+uniform float uVortexDisperse;
 uniform vec2 uPointer;
 uniform vec2 uEdgeCursor;
 uniform float uEdgeProximity;
@@ -429,7 +427,7 @@ varying float vAlpha;
 void main() {
   float life = fract(aPhase + uTime * aSpeed);
 
-  float ang = aAngle + life * 0.25 * (aPhase > 0.5 ? 1.0 : -1.0);
+  float ang = aAngle + life * 0.25 * (aPhase > 0.5 ? 1.0 : -1.0) + uVortexDisperse * 2.4;
   float baseX = cos(ang) * 0.96 * uRiftScale;
   float baseY = sin(ang) * 1.66 * uRiftScale;
   baseX -= sin(baseY * 1.6 + 0.5) * 0.12;
@@ -437,12 +435,15 @@ void main() {
   vec2 outDir = normalize(vec2(cos(ang) * 1.25, sin(ang) * 0.82));
   float eject = pow(life, 0.78) * (0.35 + aPhase * 1.05);
 
-  vec2 xy = vec2(
+  vec2 normalXy = vec2(
     baseX + outDir.x * eject - uPointer.x * 0.12,
     baseY + outDir.y * eject + life * 0.22 - uPointer.y * 0.08
   );
 
-  // Subtle magnetic lean of nearby sparks toward the cursor tracking along the rim
+  float burstR = (0.12 + aPhase * 2.8) * (1.0 - uVortexDisperse * 0.82);
+  vec2 vortexXy = vec2(cos(ang) * burstR * 1.35, sin(ang) * burstR * 1.15);
+  vec2 xy = mix(normalXy, vortexXy, uVortexDisperse);
+
   vec2 cursorWorld = uEdgeCursor * vec2(2.8, 2.75);
   vec2 toCur = cursorWorld - xy;
   float pull = exp(-length(toCur) * 0.95) * uEdgeProximity;
@@ -523,6 +524,7 @@ export function createRiftSparks(count = 680) {
     uTime: { value: 0 },
     uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
     uReveal: { value: 0 },
+    uVortexDisperse: { value: 0 },
     uPointer: { value: new THREE.Vector2(0, 0) },
     uEdgeCursor: { value: new THREE.Vector2(0, 0) },
     uEdgeProximity: { value: 0 },
