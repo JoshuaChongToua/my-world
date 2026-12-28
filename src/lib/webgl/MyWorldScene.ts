@@ -4,23 +4,74 @@ import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import {
+  PortalTransitionMode,
+  prefersReducedMotion,
+  TransitionPhase,
+} from "../transitionConfig";
+import { getWorldById } from "../worlds";
 import { createCosmicBackdrop } from "./shaders/cosmicBackdrop";
 import { createCentralSphere } from "./shaders/centralSphere";
 import { createAmbientDust } from "./shaders/ambientDust";
 import { createParticleHumanoid, ParticleHumanoidSystem } from "./shaders/particleHumanoid";
 import { createPortalInstance, PORTAL_CONFIGS, PortalInstance } from "./shaders/portalFrame";
+import { createTransitionVortex } from "./shaders/transitionVortex";
+import {
+  createRiftPortal,
+  createRiftSparks,
+  createWorldFragmentSlot,
+  WorldFragmentSlot,
+} from "./shaders/riftPortal";
+
+// Asymmetric floating same-world fragment placements around the central dimensional rift:
+// [0] Left-middle, [1] Right-middle (larger), [2] Bottom-left
+const FRAGMENT_SLOT_SPECS: {
+  pos: [number, number, number];
+  size: [number, number];
+  parallax: [number, number];
+  damping: number;
+  seed: number;
+}[] = [
+  {
+    pos: [-4.15, 0.28, -1.6],
+    size: [3.75, 2.38],
+    parallax: [0.32, 0.22],
+    damping: 0.055,
+    seed: 1.4,
+  },
+  {
+    pos: [4.25, 0.22, -1.35],
+    size: [4.45, 2.82],
+    parallax: [0.40, 0.26],
+    damping: 0.062,
+    seed: 5.2,
+  },
+  {
+    pos: [-3.75, -1.95, -2.0],
+    size: [3.25, 2.08],
+    parallax: [0.24, 0.18],
+    damping: 0.044,
+    seed: 3.1,
+  },
+];
 
 export interface SceneCallbacks {
   onProgress?: (progress: number) => void;
   onReady?: () => void;
   onPortalHoverChange?: (portalId: string | null) => void;
-  onDiveStart?: (portalId: string) => void;
-  onDiveComplete?: (portalId: string) => void;
-  onEmergeComplete?: () => void;
+  onEnterStart?: (portalId: string, mode: PortalTransitionMode, originNorm: [number, number]) => void;
+  onEnterComplete?: (portalId: string, mode: PortalTransitionMode, originNorm: [number, number]) => void;
+  onExitComplete?: () => void;
 }
 
-type TransitionMode = "idle" | "diving" | "in-world" | "emerging";
-
+/**
+ * Unified Single-Canvas WebGL Engine for BOTH the 4-Portal Cosmic Stage AND the Dimensional Rift View.
+ * Keeping everything in ONE Three.js scene, ONE WebGLRenderer, ONE EffectComposer, and ONE shared
+ * morphing cosmic backdrop guarantees:
+ *  - ZERO canvas swap / page change
+ *  - ZERO mini-freeze or pause at the center
+ *  - ZERO color/size jump on the vertical electric tear (the real RiftPortal glides seamlessly from the clicked portal!)
+ */
 export class MyWorldScene {
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
@@ -29,18 +80,27 @@ export class MyWorldScene {
   private composer: EffectComposer;
   private bloomPass: UnrealBloomPass;
 
+  // Shared Unified Morphing Cosmic Backdrop
   private backdrop: ReturnType<typeof createCosmicBackdrop>;
+
+  // 4-Portal Cosmic Stage Layers
   private centralSphere: ReturnType<typeof createCentralSphere>;
   private ambientDust: ReturnType<typeof createAmbientDust>;
   private humanoid: ParticleHumanoidSystem;
+  private transitionVortex: ReturnType<typeof createTransitionVortex>;
   private portals: PortalInstance[] = [];
+  private portalTextures = new Map<string, THREE.Texture>();
   private hitMeshes: THREE.Object3D[] = [];
+
+  // Unified In-Scene Dimensional Rift Layers (same WebGL context & shared GPU textures!)
+  private riftPortal: ReturnType<typeof createRiftPortal>;
+  private riftSparks: ReturnType<typeof createRiftSparks>;
+  private fragmentSlots: WorldFragmentSlot[] = [];
 
   private callbacks: SceneCallbacks;
   private rafId: number | null = null;
   private clock = new THREE.Clock();
   private disposed = false;
-  private paused = false;
 
   // Responsive layout metrics
   private baseCameraZ = 7.75;
@@ -48,7 +108,7 @@ export class MyWorldScene {
   private layoutScaleY = 1.0;
   private portalScaleMult = 1.0;
 
-  // Pointer & 3D cursor interaction state
+  // Pointer & 3D cursor interaction state (both humanoid bust & rift rim tracking)
   private rawPointer = new THREE.Vector2(0, 0);
   private smoothPointer = new THREE.Vector2(0, 0);
   private pointerInViewport = false;
@@ -56,10 +116,18 @@ export class MyWorldScene {
 
   private raycaster = new THREE.Raycaster();
   private bustPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -0.36);
+  private riftPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -0.45);
   private cursorWorld3D = new THREE.Vector3(99, 99, 0);
   private prevCursorWorld3D = new THREE.Vector3(99, 99, 0);
   private cursorVel3D = new THREE.Vector3();
   private hasInitialCursorPos = false;
+
+  // Smooth rift-border tracking state (lerp/damping + subtle 1.00..1.058 enlargement)
+  private targetEdgeCursor = new THREE.Vector2(0, 0);
+  private smoothEdgeCursor = new THREE.Vector2(0, 0);
+  private targetEdgeProximity = 0;
+  private smoothEdgeProximity = 0;
+  private smoothRiftScale = 1.0;
 
   private hoveredPortalId: string | null = null;
   private sceneReveal = { value: 0 };
@@ -73,25 +141,30 @@ export class MyWorldScene {
   private readyEmitted = false;
   private readyFallbackTimer: number | null = null;
 
-  // Dive / Immersion transition lifecycle + anti-freeze safety timers
-  private transitionMode: TransitionMode = "idle";
+  // Strict State Machine (`idle` -> `entering` -> `rift` -> `exiting`)
+  private phase: TransitionPhase = "idle";
+  private transitionMode: PortalTransitionMode = "flash-rift";
   private activePortalId: string | null = null;
-  private diveTimeline: gsap.core.Timeline | null = null;
+  private currentRiftWorldId: string = PORTAL_CONFIGS[0].id;
+  private activeTimeline: gsap.core.Timeline | null = null;
   private transitionToken = 0;
   private safetyTimer: number | null = null;
-  private diveCamera = {
-    x: 0,
-    y: 0,
-    zOffset: 0,
-    fov: 42,
-    sphereScale: 1,
-    sphereZ: -2.2,
-    dustPushZ: 0,
-  };
 
-  constructor(container: HTMLElement, callbacks: SceneCallbacks = {}) {
+  // Continuous camera & in-scene rift animation coordinates
+  private camTransitionOffset = new THREE.Vector3(0, 0, 0);
+  private camTransitionLook = new THREE.Vector3(0, -0.05, 0);
+  private riftPos = { x: 0, y: -0.02, z: 0.45 };
+  private riftBaseScale = { value: 1.0 };
+  private fragmentSpread = { value: 1.0 };
+
+  constructor(
+    container: HTMLElement,
+    callbacks: SceneCallbacks = {},
+    initialTransitionMode: PortalTransitionMode = "flash-rift"
+  ) {
     this.container = container;
     this.callbacks = callbacks;
+    this.transitionMode = initialTransitionMode;
 
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
@@ -118,7 +191,7 @@ export class MyWorldScene {
     this.camera = new THREE.PerspectiveCamera(42, width / Math.max(height, 1), 0.1, 60);
     this.camera.position.set(0, 0, this.baseCameraZ);
 
-    // Layer 0: Deep Cosmic Void, Volumetric Nebula & Orbital Rings
+    // Layer 0: Unified Morphing Cosmic Backdrop (stage <-> galactic rift ribbons in ONE shader)
     this.backdrop = createCosmicBackdrop();
     this.backdrop.uniforms.uResolution.value.set(width, height);
     this.scene.add(this.backdrop.mesh);
@@ -138,7 +211,12 @@ export class MyWorldScene {
     this.scene.add(this.humanoid.points);
     this.emitProgress(0.32);
 
-    // Layer 3: Four Independent Interactive Glass Portals with LoadingManager tracking
+    // Dedicated GPU Particle Vortex System (visible during `particle-vortex` transitions)
+    this.transitionVortex = createTransitionVortex(7200);
+    this.transitionVortex.uniforms.uPixelRatio.value = dpr;
+    this.scene.add(this.transitionVortex.points);
+
+    // Layer 3: Four Independent Interactive Glass Portals (sharing textures with Rift layers!)
     const loadingManager = new THREE.LoadingManager();
     loadingManager.onProgress = (_url, itemsLoaded, itemsTotal) => {
       this.textureProgress = itemsTotal > 0 ? itemsLoaded / itemsTotal : 1;
@@ -160,11 +238,46 @@ export class MyWorldScene {
     for (const cfg of PORTAL_CONFIGS) {
       const portal = createPortalInstance(cfg, loader);
       this.portals.push(portal);
+      this.portalTextures.set(cfg.id, portal.uniforms.uTexture.value);
       this.hitMeshes.push(portal.hitMesh);
       this.scene.add(portal.mesh);
     }
 
-    // Fallback ceiling if a texture stalls so onReady never deadlocks
+    // Layer 4: In-Scene Dimensional Rift Portal, Sparks & Same-World Lateral Fragments
+    const initialWorld = getWorldById(PORTAL_CONFIGS[0].id);
+    const initialTex = this.portalTextures.get(initialWorld.id)!;
+
+    FRAGMENT_SLOT_SPECS.forEach((spec, idx) => {
+      const frag = initialWorld.fragments[idx];
+      const slot = createWorldFragmentSlot(
+        idx,
+        initialTex,
+        frag.uvRect,
+        spec.pos,
+        spec.size,
+        spec.parallax,
+        spec.damping,
+        frag.tint,
+        initialWorld.primaryColor,
+        spec.seed
+      );
+      slot.mesh.renderOrder = 3;
+      slot.mesh.visible = false;
+      this.fragmentSlots.push(slot);
+      this.scene.add(slot.mesh);
+    });
+
+    this.riftPortal = createRiftPortal(initialTex);
+    this.riftPortal.mesh.renderOrder = 11;
+    this.riftPortal.mesh.visible = false;
+    this.scene.add(this.riftPortal.mesh);
+
+    this.riftSparks = createRiftSparks(680);
+    this.riftSparks.uniforms.uPixelRatio.value = dpr;
+    this.riftSparks.points.renderOrder = 12;
+    this.riftSparks.points.visible = false;
+    this.scene.add(this.riftSparks.points);
+
     this.readyFallbackTimer = window.setTimeout(() => {
       this.textureProgress = 1;
       this.texturesLoaded = true;
@@ -182,9 +295,9 @@ export class MyWorldScene {
 
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(width, height),
-      0.34,
-      0.42,
-      0.84
+      0.35,
+      0.43,
+      0.83
     );
     this.composer.addPass(this.bloomPass);
 
@@ -192,16 +305,46 @@ export class MyWorldScene {
     this.composer.addPass(outputPass);
 
     this.handleResize();
+
+    // Synchronously pre-compile ALL shaders (both stage + rift + morphing backdrop) behind preloader
+    // so clicking a portal has literal 0.0ms shader compilation hitch!
+    this.backdrop.uniforms.uRiftMode.value = 0.5;
+    this.riftPortal.mesh.visible = true;
+    this.riftPortal.uniforms.uReveal.value = 1;
+    this.riftPortal.uniforms.uOpenProgress.value = 1;
+    this.riftSparks.points.visible = true;
+    this.riftSparks.uniforms.uReveal.value = 1;
+    this.fragmentSlots.forEach((s) => {
+      s.mesh.visible = true;
+      s.uniforms.uReveal.value = 1;
+    });
+    this.composer.render();
+
+    // Reset rift layers cleanly to hidden idle state
+    this.backdrop.uniforms.uRiftMode.value = 0;
+    this.riftPortal.uniforms.uReveal.value = 0;
+    this.riftPortal.uniforms.uOpenProgress.value = 0;
+    this.riftPortal.mesh.visible = false;
+    this.riftSparks.uniforms.uReveal.value = 0;
+    this.riftSparks.points.visible = false;
+    this.fragmentSlots.forEach((s) => {
+      s.uniforms.uReveal.value = 0;
+      s.mesh.visible = false;
+    });
+
     this.runEntranceChoreography();
     this.bindEvents();
     this.clock.start();
     this.animate();
   }
 
+  public setTransitionMode(mode: PortalTransitionMode) {
+    this.transitionMode = mode;
+  }
+
   private emitProgress(explicitFloor?: number) {
     if (this.disposed) return;
     const frameFrac = Math.min(1, this.renderedFrames / 2);
-    // Weighted real progress: 32% scene+GPU particles, 56% portal textures, 12% first 2 WebGL frames
     const computed = 0.32 + this.textureProgress * 0.56 + frameFrac * 0.12;
     const value = Math.max(explicitFloor ?? 0, Math.min(1, computed));
     this.callbacks.onProgress?.(value);
@@ -228,20 +371,106 @@ export class MyWorldScene {
   }
 
   private killAllTransitionTweens() {
-    this.diveTimeline?.kill();
-    this.diveTimeline = null;
-    gsap.killTweensOf(this.diveCamera);
+    this.activeTimeline?.kill();
+    this.activeTimeline = null;
+    gsap.killTweensOf(this.camTransitionOffset);
+    gsap.killTweensOf(this.camTransitionLook);
     gsap.killTweensOf(this.centralSphere.uniforms.uOpacity);
+    gsap.killTweensOf(this.centralSphere.mesh.position);
+    gsap.killTweensOf(this.backdrop.uniforms.uRiftMode);
+    gsap.killTweensOf(this.ambientDust.uniforms.uOpacity);
     gsap.killTweensOf(this.sceneReveal);
+    gsap.killTweensOf(this.transitionVortex.uniforms.uProgress);
+    gsap.killTweensOf(this.transitionVortex.uniforms.uStrength);
+    gsap.killTweensOf(this.riftPos);
+    gsap.killTweensOf(this.riftBaseScale);
+    gsap.killTweensOf(this.fragmentSpread);
+    gsap.killTweensOf(this.riftPortal.uniforms.uReveal);
+    gsap.killTweensOf(this.riftPortal.uniforms.uOpenProgress);
+    gsap.killTweensOf(this.riftPortal.uniforms.uPulse);
+    gsap.killTweensOf(this.riftPortal.uniforms.uMorph);
+    gsap.killTweensOf(this.riftSparks.uniforms.uReveal);
+    gsap.killTweensOf(this.riftSparks.uniforms.uVortexDisperse);
+    for (const s of this.fragmentSlots) {
+      gsap.killTweensOf(s.uniforms.uReveal);
+    }
     for (const p of this.portals) {
       gsap.killTweensOf(p.uniforms.uHover);
-      gsap.killTweensOf(p.uniforms.uDiveProgress);
+      gsap.killTweensOf(p.uniforms.uImplodeProgress);
+      gsap.killTweensOf(p.uniforms.uDissolveProgress);
       gsap.killTweensOf(p.uniforms.uReveal);
       gsap.killTweensOf(p.state);
       gsap.killTweensOf(p.state.currentPos);
       gsap.killTweensOf(p.state.currentRot);
-      gsap.killTweensOf(p.state.diveOffset);
+      gsap.killTweensOf(p.state.transitionOffset);
     }
+  }
+
+  private applyRiftWorldImmediate(worldId: string) {
+    const world = getWorldById(worldId);
+    const tex = this.portalTextures.get(world.id);
+    if (!tex) return;
+    this.currentRiftWorldId = world.id;
+    this.riftPortal.uniforms.uPrevTexture.value = tex;
+    this.riftPortal.uniforms.uTexture.value = tex;
+    this.riftPortal.uniforms.uMorph.value = 1;
+    this.fragmentSlots.forEach((slot, idx) => {
+      const frag = world.fragments[idx];
+      if (!frag) return;
+      slot.uniforms.uTexture.value = tex;
+      slot.uniforms.uUvRect.value.set(...frag.uvRect);
+      slot.uniforms.uPrimaryColor.value.setRGB(...frag.tint, THREE.LinearSRGBColorSpace);
+      slot.uniforms.uSecondaryColor.value.setRGB(...world.primaryColor, THREE.LinearSRGBColorSpace);
+    });
+  }
+
+  /**
+   * Smoothly morphs the live Rift Portal & its 3 same-world lateral fragments when switching worlds via Menu.
+   */
+  public setRiftWorld(nextWorldId: string) {
+    if (this.disposed || nextWorldId === this.currentRiftWorldId) return;
+    const nextWorld = getWorldById(nextWorldId);
+    const nextTex = this.portalTextures.get(nextWorld.id);
+    if (!nextTex) return;
+
+    const prevTex = this.portalTextures.get(this.currentRiftWorldId) ?? nextTex;
+    this.currentRiftWorldId = nextWorld.id;
+    this.activePortalId = nextWorld.id;
+
+    this.riftPortal.uniforms.uPrevTexture.value = prevTex;
+    this.riftPortal.uniforms.uTexture.value = nextTex;
+    gsap.killTweensOf(this.riftPortal.uniforms.uMorph);
+    gsap.fromTo(
+      this.riftPortal.uniforms.uMorph,
+      { value: 0 },
+      { value: 1, duration: 0.68, ease: "power2.inOut" }
+    );
+    this.pulseRift();
+
+    this.fragmentSlots.forEach((slot, idx) => {
+      const frag = nextWorld.fragments[idx];
+      if (!frag) return;
+      slot.uniforms.uTexture.value = nextTex;
+      slot.uniforms.uUvRect.value.set(...frag.uvRect);
+      slot.uniforms.uPrimaryColor.value.setRGB(...frag.tint, THREE.LinearSRGBColorSpace);
+      slot.uniforms.uSecondaryColor.value.setRGB(...nextWorld.primaryColor, THREE.LinearSRGBColorSpace);
+      gsap.killTweensOf(slot.uniforms.uReveal);
+      gsap.fromTo(
+        slot.uniforms.uReveal,
+        { value: 0.2 },
+        { value: 1, duration: 0.65, ease: "power2.out" }
+      );
+    });
+  }
+
+  public pulseRift() {
+    if (this.disposed) return;
+    gsap.killTweensOf(this.riftPortal.uniforms.uPulse);
+    gsap.fromTo(
+      this.riftPortal.uniforms.uPulse,
+      { value: 0.85 },
+      { value: 0, duration: 1.0, ease: "power2.out" }
+    );
   }
 
   private runEntranceChoreography() {
@@ -266,7 +495,7 @@ export class MyWorldScene {
   }
 
   public pulseCenterSphere() {
-    if (this.transitionMode !== "idle") return;
+    if (this.phase !== "idle") return;
     gsap.fromTo(
       this.centralSphere.uniforms.uPulse,
       { value: 0.95 },
@@ -274,304 +503,553 @@ export class MyWorldScene {
     );
   }
 
-  public setPaused(paused: boolean) {
-    // Never allow pausing while actively diving or emerging
-    if (paused && (this.transitionMode === "diving" || this.transitionMode === "emerging")) {
-      return;
-    }
-    this.paused = paused;
-    if (!paused && !this.disposed) {
-      this.clock.getDelta();
-    }
-  }
-
   /**
-   * Cinematic immersion plunge with guaranteed completion lifecycle:
-   * cleans up any competing tweens, protects against double-click, and installs
-   * an anti-freeze timeout so the Rift View is guaranteed to open cleanly.
+   * State Machine: `idle` -> `entering` -> `rift`
+   * ONE continuous single-canvas GSAP timeline from click straight through to full horizontal Rift opening:
+   *  - ZERO page swap / canvas switch
+   *  - ZERO pause or mini-freeze at the center
+   *  - ZERO vertical slit color/size jump (the actual RiftPortal glides from the clicked portal!)
    */
-  public diveIntoPortal(portalId: string) {
+  public enterPortal(portalId: string, modeOverride?: PortalTransitionMode) {
     if (this.disposed) return;
-    if (this.transitionMode === "diving" || this.transitionMode === "in-world") return;
+    if (this.phase !== "idle") return; // Strict double-click lock
 
     const targetPortal = this.portals.find((p) => p.config.id === portalId);
     if (!targetPortal) return;
+
+    const mode = modeOverride ?? this.transitionMode;
+    this.transitionMode = mode;
 
     this.clearSafetyTimer();
     this.killAllTransitionTweens();
 
     const token = ++this.transitionToken;
-    this.paused = false;
-    this.clock.getDelta();
-    this.transitionMode = "diving";
+    this.phase = "entering";
     this.activePortalId = portalId;
     this.hoveredPortalId = null;
     this.renderer.domElement.style.cursor = "default";
     this.callbacks.onPortalHoverChange?.(null);
-    this.callbacks.onDiveStart?.(portalId);
 
-    // Put clicked portal cleanly on top of all other WebGL layers during immersion
+    const originX = targetPortal.state.currentPos.x;
+    const originY = targetPortal.state.currentPos.y;
+    const originNorm: [number, number] = [
+      THREE.MathUtils.clamp(originX / 4.2, -1, 1),
+      THREE.MathUtils.clamp(originY / 2.4, -1, 1),
+    ];
+    this.callbacks.onEnterStart?.(portalId, mode, originNorm);
+
+    // Prepare in-scene Rift layers instantaneously with the clicked world's already-loaded GPU texture
+    this.applyRiftWorldImmediate(portalId);
+    this.targetEdgeProximity = 0;
+    this.smoothEdgeProximity = 0;
+    this.smoothRiftScale = 1.0;
+
     this.portals.forEach((p) => {
       p.mesh.renderOrder = p.config.id === portalId ? 10 : 4;
       p.state.isHovered = false;
     });
 
-    const finalizeDive = () => {
-      if (this.disposed || token !== this.transitionToken || this.transitionMode !== "diving") {
-        return;
-      }
+    let riftPhaseCommitted = false;
+    const commitRiftPhase = () => {
+      if (riftPhaseCommitted || this.disposed || token !== this.transitionToken) return;
+      if (this.phase !== "entering") return;
+      riftPhaseCommitted = true;
       this.clearSafetyTimer();
-      this.transitionMode = "in-world";
-      this.callbacks.onDiveComplete?.(portalId);
+      this.phase = "rift";
+      this.callbacks.onEnterComplete?.(portalId, mode, originNorm);
     };
 
-    // Anti-freeze ceiling: guarantees transition never stays stuck on zoomed frame
-    this.safetyTimer = window.setTimeout(finalizeDive, 1180);
+    // Anti-freeze safety ceiling
+    this.safetyTimer = window.setTimeout(commitRiftPhase, 1300);
 
-    const tl = gsap.timeline({
-      onComplete: finalizeDive,
-    });
-    this.diveTimeline = tl;
+    const tl = gsap.timeline();
+    this.activeTimeline = tl;
 
-    // 1. Clicked portal centers, flattens, stays 100% crisp (zero pink/blue click halo), and rushes forward
-    tl.to(
-      targetPortal.uniforms.uHover,
-      { value: 0, duration: 0.22, ease: "power2.out" },
-      0
-    );
-    tl.to(
-      targetPortal.uniforms.uDiveProgress,
-      { value: 1, duration: 0.88, ease: "power3.in" },
-      0.03
-    );
-    tl.to(
-      targetPortal.state.currentPos,
-      { x: 0, y: 0, z: 4.45, duration: 0.90, ease: "power3.in" },
-      0
-    );
-    tl.to(
-      targetPortal.state.currentRot,
-      { x: 0, y: 0, z: 0, duration: 0.56, ease: "power2.inOut" },
-      0
-    );
-    tl.to(
-      targetPortal.state,
-      { diveScale: 3.15, hoverScale: 1.0, hoverZ: 0, duration: 0.92, ease: "expo.in" },
-      0.02
-    );
-    tl.to(
-      targetPortal.uniforms.uReveal,
-      { value: 1, duration: 0.2, ease: "power1.out" },
-      0
-    );
+    // Accessible reduced-motion path: calm cross-morph without spin or rapid motion
+    if (prefersReducedMotion()) {
+      this.riftPos.x = 0;
+      this.riftPos.y = -0.02;
+      this.riftPos.z = 0.45;
+      this.riftBaseScale.value = 1.0;
+      this.fragmentSpread.value = 1.0;
+      this.riftPortal.mesh.visible = true;
+      this.riftPortal.uniforms.uOpenProgress.value = 1;
+      this.riftPortal.uniforms.uReveal.value = 0;
+      this.riftSparks.points.visible = true;
+      this.riftSparks.uniforms.uVortexDisperse.value = 0;
+      this.riftSparks.uniforms.uReveal.value = 0;
+      this.fragmentSlots.forEach((s) => {
+        s.mesh.visible = true;
+        s.uniforms.uReveal.value = 0;
+      });
 
-    // 2. Camera accelerates forward + widens FOV for visceral tunnel immersion
-    tl.to(
-      this.diveCamera,
-      {
-        zOffset: -2.35,
-        fov: 64,
-        sphereScale: 1.55,
-        sphereZ: -3.6,
-        dustPushZ: 4.2,
-        duration: 0.92,
-        ease: "expo.in",
-      },
-      0
-    );
+      for (const p of this.portals) {
+        tl.to(p.uniforms.uHover, { value: 0, duration: 0.2 }, 0);
+        tl.to(p.uniforms.uReveal, { value: 0, duration: 0.42, ease: "power2.out" }, 0);
+      }
+      tl.to(this.centralSphere.uniforms.uOpacity, { value: 0, duration: 0.40, ease: "power2.out" }, 0);
+      tl.to(this.sceneReveal, { value: 0, duration: 0.40, ease: "power2.out" }, 0);
+      tl.to(this.ambientDust.uniforms.uOpacity, { value: 0, duration: 0.40, ease: "power2.out" }, 0);
+      tl.to(this.backdrop.uniforms.uRiftMode, { value: 1, duration: 0.55, ease: "power2.inOut" }, 0);
+      tl.to(this.riftPortal.uniforms.uReveal, { value: 1, duration: 0.50, ease: "power2.out" }, 0.24);
+      tl.to(this.riftSparks.uniforms.uReveal, { value: 1, duration: 0.50, ease: "power2.out" }, 0.24);
+      this.fragmentSlots.forEach((s) => {
+        tl.to(s.uniforms.uReveal, { value: 1, duration: 0.50, ease: "power2.out" }, 0.28);
+      });
+      tl.call(commitRiftPhase, undefined, 0.42);
+      return;
+    }
 
-    // 3. Other 3 portals fan outward & rush past the camera in reverse parallax
-    for (const p of this.portals) {
-      if (p.config.id === portalId) continue;
-      const pushX = Math.sign(p.config.basePosition[0]) * 3.8;
-      const pushY = Math.sign(p.config.basePosition[1]) * 2.4;
+    const dirX = Math.sign(originX || 1);
+    const dirY = Math.sign(originY || 1);
+
+    if (mode === "flash-rift") {
+      // --- MODE 1: `flash-rift` — Single Continuous Uninterrupted Motion ---
+      // 0.00s -> 0.34s: Clicked portal implodes briskly in its own quadrant into an electric vertical tear
+      // 0.20s -> 0.36s: The REAL RiftPortal seamlessly takes over IN THAT QUADRANT while moving!
+      // 0.24s -> 0.72s: The REAL RiftPortal glides swiftly into center (0, -0.02, 0.45)
+      // 0.48s -> 1.88s: Without EVER pausing, the RiftPortal parts smoothly open while the unified
+      //                 cosmic backdrop morphs continuously into sweeping galactic ribbons!
+      const quadX = originX * 0.78;
+      const quadY = originY * 0.72;
+      const quadZ = 0.52;
+
+      this.riftPos.x = quadX;
+      this.riftPos.y = quadY;
+      this.riftPos.z = quadZ;
+      this.riftBaseScale.value = 0.74;
+      this.fragmentSpread.value = 0.62;
+
+      this.riftPortal.mesh.visible = true;
+      this.riftPortal.uniforms.uReveal.value = 0;
+      this.riftPortal.uniforms.uOpenProgress.value = 0;
+      this.riftPortal.uniforms.uPulse.value = 0.55;
+
+      this.riftSparks.points.visible = true;
+      this.riftSparks.uniforms.uReveal.value = 0;
+      this.riftSparks.uniforms.uVortexDisperse.value = 0;
+
+      this.fragmentSlots.forEach((s) => {
+        s.mesh.visible = true;
+        s.uniforms.uReveal.value = 0;
+      });
+
+      // Step A (0.00s -> 0.36s): Clicked portal flattens & implodes in its quadrant
+      tl.to(targetPortal.uniforms.uHover, { value: 0, duration: 0.16, ease: "power2.out" }, 0);
       tl.to(
-        p.state.diveOffset,
-        { x: pushX, y: pushY, z: 4.2, duration: 0.68, ease: "power3.in" },
+        this.camTransitionLook,
+        { x: originX * 0.30, y: originY * 0.28, z: 0, duration: 0.34, ease: "power2.inOut" },
         0
       );
       tl.to(
-        p.uniforms.uReveal,
-        { value: 0, duration: 0.44, ease: "power2.in" },
-        0.04
+        this.camTransitionOffset,
+        { x: originX * 0.18, y: originY * 0.15, z: -0.28, duration: 0.34, ease: "power2.inOut" },
+        0
       );
-    }
+      tl.to(
+        targetPortal.state.currentRot,
+        { x: 0, y: 0, z: 0, duration: 0.30, ease: "power2.inOut" },
+        0
+      );
+      tl.to(
+        targetPortal.state.currentPos,
+        { x: quadX, y: quadY, z: quadZ, duration: 0.32, ease: "power2.inOut" },
+        0
+      );
+      tl.to(
+        targetPortal.state,
+        { transitionScale: 1.03, hoverScale: 1.0, hoverZ: 0, duration: 0.30, ease: "power2.out" },
+        0
+      );
+      tl.to(
+        targetPortal.uniforms.uImplodeProgress,
+        { value: 0.98, duration: 0.34, ease: "power2.inOut" },
+        0.02
+      );
 
-    // 4. Central sphere & particle humanoid recede gracefully into deep space
-    tl.to(
-      this.centralSphere.uniforms.uOpacity,
-      { value: 0, duration: 0.48, ease: "power2.in" },
-      0
-    );
-    tl.to(
-      this.sceneReveal,
-      { value: 0, duration: 0.52, ease: "power2.in" },
-      0
-    );
+      // Step B (0.20s -> 0.38s): Seamless mid-motion takeover by the REAL RiftPortal RIGHT IN THE QUADRANT!
+      tl.to(this.riftPortal.uniforms.uReveal, { value: 1, duration: 0.16, ease: "power2.out" }, 0.20);
+      tl.to(targetPortal.uniforms.uReveal, { value: 0, duration: 0.14, ease: "power2.in" }, 0.26);
+
+      // Step C (0.24s -> 0.72s): The REAL RiftPortal glides swiftly to optical center — ZERO shader swap!
+      tl.to(
+        this.riftPos,
+        { x: 0, y: -0.02, z: 0.45, duration: 0.48, ease: "power2.inOut" },
+        0.24
+      );
+      tl.to(
+        this.riftBaseScale,
+        { value: 1.0, duration: 0.48, ease: "power2.inOut" },
+        0.24
+      );
+      tl.to(
+        this.camTransitionLook,
+        { x: 0, y: 0, z: 0, duration: 0.50, ease: "power2.inOut" },
+        0.28
+      );
+      tl.to(
+        this.camTransitionOffset,
+        { x: 0, y: 0, z: 7.6 - this.baseCameraZ, duration: 0.50, ease: "power2.inOut" },
+        0.28
+      );
+
+      // Step D (0.48s -> 1.88s): Continuous lush horizontal & vertical opening — OVERLAPS glide so motion NEVER pauses!
+      tl.to(
+        this.riftPortal.uniforms.uOpenProgress,
+        { value: 1, duration: 1.40, ease: "sine.inOut" },
+        0.48
+      );
+      tl.to(
+        this.riftPortal.uniforms.uPulse,
+        { value: 0, duration: 1.35, ease: "power2.out" },
+        0.48
+      );
+      tl.to(
+        this.riftSparks.uniforms.uReveal,
+        { value: 1, duration: 1.15, ease: "power2.out" },
+        0.62
+      );
+      tl.to(
+        this.fragmentSpread,
+        { value: 1, duration: 1.38, ease: "power3.out" },
+        0.64
+      );
+      this.fragmentSlots.forEach((slot, idx) => {
+        tl.to(
+          slot.uniforms.uReveal,
+          { value: 1, duration: 1.18, ease: "power2.out" },
+          0.74 + idx * 0.14
+        );
+      });
+
+      // Other 3 portals, bust, sphere & bokeh sweep cleanly away while the unified backdrop morphs continuously!
+      for (const p of this.portals) {
+        if (p.config.id === portalId) continue;
+        tl.to(
+          p.state.transitionOffset,
+          { x: -dirX * 2.1, y: -dirY * 1.0, z: -1.6, duration: 0.46, ease: "power2.inOut" },
+          0
+        );
+        tl.to(p.uniforms.uReveal, { value: 0, duration: 0.36, ease: "power2.inOut" }, 0.04);
+      }
+      tl.to(this.centralSphere.uniforms.uOpacity, { value: 0, duration: 0.40, ease: "power2.inOut" }, 0.02);
+      tl.to(this.sceneReveal, { value: 0, duration: 0.42, ease: "power2.inOut" }, 0.02);
+      tl.to(this.ambientDust.uniforms.uOpacity, { value: 0, duration: 0.62, ease: "power2.inOut" }, 0.04);
+      // Continuous organic morph from stage nebula + orbital rings -> galactic S-curve ribbons (NEVER cuts!)
+      tl.to(this.backdrop.uniforms.uRiftMode, { value: 1, duration: 1.35, ease: "power2.inOut" }, 0.06);
+
+      // Reveal transparent Rift DOM HUD smoothly right as the slit arrives at center & widens
+      tl.call(commitRiftPhase, undefined, 0.72);
+    } else {
+      // --- MODE 2: `particle-vortex` — Continuous In-Scene Vortex Dissolution -> Outward Rift Bloom ---
+      this.transitionVortex.uniforms.uOriginPos.value.copy(targetPortal.state.currentPos);
+      this.transitionVortex.uniforms.uProgress.value = 0;
+      this.transitionVortex.uniforms.uStrength.value = 0;
+
+      this.riftPos.x = 0;
+      this.riftPos.y = -0.02;
+      this.riftPos.z = 0.45;
+      this.riftBaseScale.value = 1.0;
+      this.fragmentSpread.value = 0.56;
+
+      this.riftPortal.mesh.visible = true;
+      this.riftPortal.uniforms.uReveal.value = 0;
+      this.riftPortal.uniforms.uOpenProgress.value = 0.20;
+      this.riftPortal.uniforms.uPulse.value = 0.65;
+
+      this.riftSparks.points.visible = true;
+      this.riftSparks.uniforms.uReveal.value = 0;
+      this.riftSparks.uniforms.uVortexDisperse.value = 1.0;
+
+      this.fragmentSlots.forEach((s) => {
+        s.mesh.visible = true;
+        s.uniforms.uReveal.value = 0;
+      });
+
+      tl.to(
+        this.camTransitionLook,
+        { x: originX * 0.30, y: originY * 0.28, z: 0, duration: 0.40, ease: "power2.inOut" },
+        0
+      );
+      tl.to(
+        this.camTransitionOffset,
+        { x: originX * 0.16, y: originY * 0.14, z: -0.28, duration: 0.40, ease: "power2.inOut" },
+        0
+      );
+      tl.to(
+        this.camTransitionLook,
+        { x: 0, y: 0, z: 0, duration: 0.46, ease: "power2.inOut" },
+        0.40
+      );
+      tl.to(
+        this.camTransitionOffset,
+        { x: 0, y: 0, z: 7.6 - this.baseCameraZ, duration: 0.46, ease: "power2.inOut" },
+        0.40
+      );
+
+      tl.to(this.transitionVortex.uniforms.uStrength, { value: 1.0, duration: 0.22, ease: "power2.out" }, 0);
+      tl.to(this.transitionVortex.uniforms.uProgress, { value: 1.0, duration: 0.80, ease: "power2.inOut" }, 0.04);
+      tl.to(this.transitionVortex.uniforms.uStrength, { value: 0, duration: 0.36, ease: "power2.in" }, 0.66);
+
+      tl.to(targetPortal.uniforms.uHover, { value: 0, duration: 0.18 }, 0);
+      tl.to(targetPortal.uniforms.uDissolveProgress, { value: 1.0, duration: 0.54, ease: "power2.inOut" }, 0);
+      tl.to(targetPortal.uniforms.uReveal, { value: 0, duration: 0.26, ease: "power2.inOut" }, 0.36);
+
+      for (const p of this.portals) {
+        if (p.config.id === portalId) continue;
+        tl.to(
+          p.state.transitionOffset,
+          { x: -dirX * 1.5, y: -dirY * 0.75, z: -1.3, duration: 0.50, ease: "power2.inOut" },
+          0
+        );
+        tl.to(p.uniforms.uDissolveProgress, { value: 1.0, duration: 0.48, ease: "power2.inOut" }, 0.04);
+        tl.to(p.uniforms.uReveal, { value: 0, duration: 0.30, ease: "power2.inOut" }, 0.26);
+      }
+
+      tl.to(this.centralSphere.uniforms.uOpacity, { value: 0, duration: 0.46, ease: "power2.inOut" }, 0.04);
+      tl.to(this.sceneReveal, { value: 0, duration: 0.48, ease: "power2.inOut" }, 0.04);
+      tl.to(this.ambientDust.uniforms.uOpacity, { value: 0, duration: 0.60, ease: "power2.inOut" }, 0.06);
+      tl.to(this.backdrop.uniforms.uRiftMode, { value: 1, duration: 1.35, ease: "power2.inOut" }, 0.08);
+
+      // Outward dispersion into open Rift right as the vortex peaks
+      tl.to(this.riftSparks.uniforms.uReveal, { value: 1, duration: 0.24, ease: "power2.out" }, 0.60);
+      tl.to(this.riftSparks.uniforms.uVortexDisperse, { value: 0, duration: 1.35, ease: "power2.out" }, 0.64);
+      tl.to(this.riftPortal.uniforms.uReveal, { value: 1, duration: 0.85, ease: "power2.out" }, 0.64);
+      tl.to(this.riftPortal.uniforms.uOpenProgress, { value: 1, duration: 1.32, ease: "sine.inOut" }, 0.64);
+      tl.to(this.riftPortal.uniforms.uPulse, { value: 0, duration: 1.35, ease: "power2.out" }, 0.64);
+      tl.to(this.fragmentSpread, { value: 1, duration: 1.38, ease: "power3.out" }, 0.72);
+      this.fragmentSlots.forEach((slot, idx) => {
+        tl.to(slot.uniforms.uReveal, { value: 1, duration: 1.15, ease: "power2.out" }, 0.84 + idx * 0.14);
+      });
+
+      tl.call(commitRiftPhase, undefined, 0.82);
+    }
   }
 
   /**
-   * Smooth reverse pull-out transition from Rift View back to the 4-portal cosmic stage,
-   * with full cleanup and anti-freeze guarantee.
+   * State Machine: `rift` -> `exiting` -> `idle`
+   * Seamless single-canvas reverse transition: closes the Rift back into a vertical tear,
+   * glides it right back to its portal quadrant, and expands cleanly back into the 4-portal cosmic stage.
    */
-  public emergeFromPortal(portalId?: string) {
+  public exitFromPortal(portalId?: string, modeOverride?: PortalTransitionMode) {
     if (this.disposed) return;
 
-    const targetId = portalId ?? this.activePortalId ?? PORTAL_CONFIGS[0].id;
+    const targetId = portalId ?? this.activePortalId ?? this.currentRiftWorldId ?? PORTAL_CONFIGS[0].id;
     const targetPortal = this.portals.find((p) => p.config.id === targetId);
+    const mode = modeOverride ?? this.transitionMode;
 
     this.clearSafetyTimer();
     this.killAllTransitionTweens();
 
     const token = ++this.transitionToken;
-    this.paused = false;
-    this.clock.getDelta();
-    this.transitionMode = "emerging";
+    this.phase = "exiting";
+    this.activePortalId = targetId;
     this.hoveredPortalId = null;
+    this.targetEdgeProximity = 0;
     this.renderer.domElement.style.cursor = "default";
 
-    // Align emerge start cleanly even if user switched worlds inside the Menu
-    this.portals.forEach((p) => {
-      if (p.config.id === targetId) {
-        p.mesh.renderOrder = 10;
-        p.uniforms.uDiveProgress.value = 1;
+    const finalizeExit = () => {
+      if (this.disposed || token !== this.transitionToken || this.phase !== "exiting") {
+        return;
+      }
+      this.clearSafetyTimer();
+      this.phase = "idle";
+      this.activePortalId = null;
+      this.hoveredPortalId = null;
+      this.camTransitionOffset.set(0, 0, 0);
+      this.camTransitionLook.set(0, -0.05, 0);
+      this.centralSphere.uniforms.uOpacity.value = 1;
+      this.backdrop.uniforms.uRiftMode.value = 0;
+      this.ambientDust.uniforms.uOpacity.value = 1;
+      this.sceneReveal.value = 1;
+      this.transitionVortex.uniforms.uStrength.value = 0;
+      this.transitionVortex.uniforms.uProgress.value = 0;
+
+      // Hide rift layers while idle (0% fragment cost)
+      this.riftPortal.uniforms.uReveal.value = 0;
+      this.riftPortal.uniforms.uOpenProgress.value = 0;
+      this.riftPortal.mesh.visible = false;
+      this.riftSparks.uniforms.uReveal.value = 0;
+      this.riftSparks.points.visible = false;
+      this.fragmentSlots.forEach((s) => {
+        s.uniforms.uReveal.value = 0;
+        s.mesh.visible = false;
+      });
+
+      this.portals.forEach((p) => {
+        p.mesh.renderOrder = 4;
+        p.state.transitionOffset.set(0, 0, 0);
+        p.state.transitionScale = 1.0;
+        p.state.transitionScaleY = 1.0;
+        p.state.hoverScale = 1.0;
+        p.state.hoverZ = 0;
+        p.uniforms.uImplodeProgress.value = 0;
+        p.uniforms.uDissolveProgress.value = 0;
         p.uniforms.uReveal.value = 1;
         p.uniforms.uHover.value = 0;
-        p.state.diveOffset.set(0, 0, 0);
-        p.state.diveScale = 3.15;
-        p.state.hoverScale = 1.0;
-        p.state.hoverZ = 0;
-        p.state.currentPos.set(0, 0, 4.45);
-        p.state.currentRot.set(0, 0, 0);
-      } else {
-        p.mesh.renderOrder = 4;
-        p.uniforms.uDiveProgress.value = 0;
+      });
+      this.callbacks.onExitComplete?.();
+    };
+
+    this.safetyTimer = window.setTimeout(finalizeExit, 1850);
+
+    const tl = gsap.timeline({ onComplete: finalizeExit });
+    this.activeTimeline = tl;
+
+    // Return camera & unified cosmic backdrop gracefully to resting stage
+    tl.to(this.camTransitionOffset, { x: 0, y: 0, z: 0, duration: 1.05, ease: "power2.out" }, 0.22);
+    tl.to(this.camTransitionLook, { x: 0, y: -0.05, z: 0, duration: 1.05, ease: "power2.out" }, 0.22);
+    tl.to(this.backdrop.uniforms.uRiftMode, { value: 0, duration: 1.24, ease: "power2.inOut" }, 0.10);
+    tl.to(this.ambientDust.uniforms.uOpacity, { value: 1, duration: 0.88, ease: "power2.out" }, 0.42);
+
+    if (prefersReducedMotion()) {
+      this.fragmentSlots.forEach((s) => tl.to(s.uniforms.uReveal, { value: 0, duration: 0.28 }, 0));
+      tl.to(this.riftSparks.uniforms.uReveal, { value: 0, duration: 0.28 }, 0);
+      tl.to(this.riftPortal.uniforms.uReveal, { value: 0, duration: 0.32 }, 0);
+      this.portals.forEach((p) => {
+        p.uniforms.uImplodeProgress.value = 0;
+        p.uniforms.uDissolveProgress.value = 0;
         p.uniforms.uReveal.value = 0;
-        p.uniforms.uHover.value = 0;
-        p.state.diveScale = 1.0;
-        p.state.hoverScale = 1.0;
-        p.state.hoverZ = 0;
+        p.state.transitionOffset.set(0, 0, 0);
+        p.state.transitionScale = 1.0;
+        p.state.transitionScaleY = 1.0;
         p.state.currentPos.set(
           p.config.basePosition[0] * this.layoutScaleX,
           p.config.basePosition[1] * this.layoutScaleY,
           p.config.basePosition[2]
         );
         p.state.currentRot.set(...p.config.baseRotation);
-        p.state.diveOffset.set(
-          Math.sign(p.config.basePosition[0]) * 3.8,
-          Math.sign(p.config.basePosition[1]) * 2.4,
-          4.2
-        );
-      }
-    });
-    this.activePortalId = targetId;
+        tl.to(p.uniforms.uReveal, { value: 1, duration: 0.42, ease: "power2.out" }, 0.18);
+      });
+      tl.to(this.centralSphere.uniforms.uOpacity, { value: 1, duration: 0.42, ease: "power2.out" }, 0.18);
+      tl.to(this.sceneReveal, { value: 1, duration: 0.42, ease: "power2.out" }, 0.18);
+      return;
+    }
 
-    const finalizeEmerge = () => {
-      if (this.disposed || token !== this.transitionToken || this.transitionMode !== "emerging") {
-        return;
+    // Dissolve lateral fragments & sparks first
+    this.fragmentSlots.forEach((s) => {
+      tl.to(s.uniforms.uReveal, { value: 0, duration: 0.38, ease: "power2.inOut" }, 0);
+    });
+
+    if (mode === "flash-rift") {
+      this.transitionVortex.uniforms.uStrength.value = 0;
+
+      // 0.00s -> 0.54s: Close Rift smoothly back into the vertical electric tear
+      tl.to(this.riftPortal.uniforms.uOpenProgress, { value: 0, duration: 0.54, ease: "power2.inOut" }, 0);
+      tl.to(this.riftSparks.uniforms.uReveal, { value: 0, duration: 0.40, ease: "power2.in" }, 0.06);
+
+      const destX = (targetPortal?.config.basePosition[0] ?? 0) * this.layoutScaleX;
+      const destY = (targetPortal?.config.basePosition[1] ?? 0) * this.layoutScaleY;
+      const destZ = targetPortal?.config.basePosition[2] ?? 0;
+      const quadX = destX * 0.78;
+      const quadY = destY * 0.72;
+      const quadZ = 0.52;
+
+      // Prime all 4 portals at their starting return slots
+      this.portals.forEach((p) => {
+        p.uniforms.uDissolveProgress.value = 0;
+        p.uniforms.uHover.value = 0;
+        p.state.transitionScaleY = 1.0;
+        if (p.config.id === targetId) {
+          p.mesh.renderOrder = 10;
+          p.uniforms.uImplodeProgress.value = 0.96;
+          p.uniforms.uReveal.value = 0;
+          p.state.transitionOffset.set(0, 0, 0);
+          p.state.transitionScale = 1.02;
+          p.state.currentPos.set(quadX, quadY, quadZ);
+          p.state.currentRot.set(0, 0, 0);
+        } else {
+          p.mesh.renderOrder = 4;
+          p.uniforms.uImplodeProgress.value = 0;
+          p.uniforms.uReveal.value = 0;
+          p.state.transitionScale = 1.0;
+          p.state.currentPos.set(
+            p.config.basePosition[0] * this.layoutScaleX,
+            p.config.basePosition[1] * this.layoutScaleY,
+            p.config.basePosition[2]
+          );
+          p.state.currentRot.set(...p.config.baseRotation);
+          p.state.transitionOffset.set(
+            Math.sign(p.config.basePosition[0]) * 1.1,
+            Math.sign(p.config.basePosition[1]) * 0.6,
+            -1.4
+          );
+        }
+      });
+
+      // 0.44s -> 0.94s: Vertical tear glides calmly back into the active portal's quadrant
+      tl.to(this.riftPos, { x: quadX, y: quadY, z: quadZ, duration: 0.50, ease: "power2.inOut" }, 0.44);
+      tl.to(this.riftBaseScale, { value: 0.74, duration: 0.50, ease: "power2.inOut" }, 0.44);
+      tl.to(this.riftPortal.uniforms.uReveal, { value: 0, duration: 0.18, ease: "power2.in" }, 0.78);
+
+      if (targetPortal) {
+        const cfg = targetPortal.config;
+        tl.to(targetPortal.uniforms.uReveal, { value: 1, duration: 0.16, ease: "power2.out" }, 0.74);
+        tl.to(targetPortal.uniforms.uImplodeProgress, { value: 0, duration: 0.58, ease: "power3.out" }, 0.76);
+        tl.to(
+          targetPortal.state.currentPos,
+          { x: destX, y: destY, z: destZ, duration: 0.60, ease: "power3.out" },
+          0.76
+        );
+        tl.to(
+          targetPortal.state.currentRot,
+          { x: cfg.baseRotation[0], y: cfg.baseRotation[1], z: cfg.baseRotation[2], duration: 0.60, ease: "power3.out" },
+          0.76
+        );
+        tl.to(targetPortal.state, { transitionScale: 1.0, duration: 0.58, ease: "power3.out" }, 0.76);
       }
-      this.clearSafetyTimer();
-      this.transitionMode = "idle";
-      this.activePortalId = null;
-      this.hoveredPortalId = null;
-      this.diveCamera.zOffset = 0;
-      this.diveCamera.fov = 42;
-      this.diveCamera.sphereScale = 1;
-      this.diveCamera.sphereZ = -2.2;
-      this.diveCamera.dustPushZ = 0;
-      this.centralSphere.uniforms.uOpacity.value = 1;
-      this.sceneReveal.value = 1;
+
+      for (const p of this.portals) {
+        if (p.config.id === targetId) continue;
+        tl.to(p.state.transitionOffset, { x: 0, y: 0, z: 0, duration: 0.78, ease: "power3.out" }, 0.54);
+        tl.to(p.uniforms.uReveal, { value: 1, duration: 0.62, ease: "power2.out" }, 0.58);
+      }
+
+      tl.to(this.centralSphere.uniforms.uOpacity, { value: 1, duration: 0.76, ease: "power2.out" }, 0.56);
+      tl.to(this.sceneReveal, { value: 1, duration: 0.80, ease: "power3.out" }, 0.56);
+    } else {
+      // Reverse `particle-vortex`: pull sparks inward & stream particles smoothly back into all 4 portals
+      const originX = (targetPortal?.config.basePosition[0] ?? 0) * this.layoutScaleX;
+      const originY = (targetPortal?.config.basePosition[1] ?? 0) * this.layoutScaleY;
+      const originZ = targetPortal?.config.basePosition[2] ?? 0;
+
+      tl.to(this.riftSparks.uniforms.uVortexDisperse, { value: 0.9, duration: 0.44, ease: "power2.inOut" }, 0);
+      tl.to(this.riftSparks.uniforms.uReveal, { value: 0, duration: 0.36, ease: "power2.in" }, 0.20);
+      tl.to(this.riftPortal.uniforms.uOpenProgress, { value: 0.15, duration: 0.46, ease: "power2.inOut" }, 0);
+      tl.to(this.riftPortal.uniforms.uReveal, { value: 0, duration: 0.40, ease: "power2.in" }, 0.08);
+
+      this.transitionVortex.uniforms.uOriginPos.value.set(originX, originY, originZ);
+      this.transitionVortex.uniforms.uProgress.value = 1.0;
+      this.transitionVortex.uniforms.uStrength.value = 0;
+
       this.portals.forEach((p) => {
         p.mesh.renderOrder = 4;
-        p.state.diveOffset.set(0, 0, 0);
-        p.state.diveScale = 1.0;
-        p.uniforms.uDiveProgress.value = 0;
-        p.uniforms.uReveal.value = 1;
+        p.uniforms.uImplodeProgress.value = 0;
+        p.uniforms.uDissolveProgress.value = 1.0;
+        p.uniforms.uReveal.value = 0;
+        p.state.transitionOffset.set(0, 0, 0);
+        p.state.transitionScale = 1.0;
+        p.state.transitionScaleY = 1.0;
+        p.state.currentPos.set(
+          p.config.basePosition[0] * this.layoutScaleX,
+          p.config.basePosition[1] * this.layoutScaleY,
+          p.config.basePosition[2]
+        );
+        p.state.currentRot.set(...p.config.baseRotation);
       });
-      this.callbacks.onEmergeComplete?.();
-    };
 
-    this.safetyTimer = window.setTimeout(finalizeEmerge, 1250);
+      tl.to(this.transitionVortex.uniforms.uStrength, { value: 1.0, duration: 0.22, ease: "power2.out" }, 0.34);
+      tl.to(this.transitionVortex.uniforms.uProgress, { value: 0, duration: 0.80, ease: "power3.out" }, 0.38);
+      tl.to(this.transitionVortex.uniforms.uStrength, { value: 0, duration: 0.44, ease: "power2.out" }, 0.78);
 
-    const tl = gsap.timeline({
-      onComplete: finalizeEmerge,
-    });
-    this.diveTimeline = tl;
+      for (const p of this.portals) {
+        tl.to(p.uniforms.uReveal, { value: 1, duration: 0.44, ease: "power2.out" }, 0.54);
+        tl.to(p.uniforms.uDissolveProgress, { value: 0, duration: 0.70, ease: "power2.out" }, 0.56);
+      }
 
-    tl.to(
-      this.diveCamera,
-      {
-        zOffset: 0,
-        fov: 42,
-        sphereScale: 1,
-        sphereZ: -2.2,
-        dustPushZ: 0,
-        duration: 0.88,
-        ease: "power3.out",
-      },
-      0
-    );
-
-    if (targetPortal) {
-      const cfg = targetPortal.config;
-      tl.to(
-        targetPortal.uniforms.uDiveProgress,
-        { value: 0, duration: 0.68, ease: "power2.out" },
-        0
-      );
-      tl.to(
-        targetPortal.state.currentPos,
-        {
-          x: cfg.basePosition[0] * this.layoutScaleX,
-          y: cfg.basePosition[1] * this.layoutScaleY,
-          z: cfg.basePosition[2],
-          duration: 0.88,
-          ease: "power3.out",
-        },
-        0
-      );
-      tl.to(
-        targetPortal.state.currentRot,
-        {
-          x: cfg.baseRotation[0],
-          y: cfg.baseRotation[1],
-          z: cfg.baseRotation[2],
-          duration: 0.88,
-          ease: "power3.out",
-        },
-        0
-      );
-      tl.to(
-        targetPortal.state,
-        { diveScale: 1.0, hoverScale: 1.0, hoverZ: 0, duration: 0.88, ease: "power3.out" },
-        0
-      );
+      tl.to(this.centralSphere.uniforms.uOpacity, { value: 1, duration: 0.76, ease: "power2.out" }, 0.56);
+      tl.to(this.sceneReveal, { value: 1, duration: 0.80, ease: "power3.out" }, 0.56);
     }
-
-    for (const p of this.portals) {
-      if (p.config.id === targetId) continue;
-      tl.to(
-        p.state.diveOffset,
-        { x: 0, y: 0, z: 0, duration: 0.90, ease: "power3.out" },
-        0.08
-      );
-      tl.to(
-        p.uniforms.uReveal,
-        { value: 1, duration: 0.62, ease: "power2.out" },
-        0.14
-      );
-    }
-
-    tl.to(
-      this.centralSphere.uniforms.uOpacity,
-      { value: 1, duration: 0.75, ease: "power2.out" },
-      0.10
-    );
-    tl.to(
-      this.sceneReveal,
-      { value: 1, duration: 0.82, ease: "power3.out" },
-      0.10
-    );
   }
 
   private bindEvents() {
@@ -618,6 +1096,8 @@ export class MyWorldScene {
     this.backdrop.uniforms.uResolution.value.set(width, height);
     this.humanoid.setPixelRatio(dpr);
     this.ambientDust.uniforms.uPixelRatio.value = dpr;
+    this.transitionVortex.uniforms.uPixelRatio.value = dpr;
+    this.riftSparks.uniforms.uPixelRatio.value = dpr;
 
     const distToBackdrop = this.baseCameraZ - this.backdrop.mesh.position.z;
     const vFovRad = THREE.MathUtils.degToRad(42);
@@ -627,7 +1107,6 @@ export class MyWorldScene {
   };
 
   private handlePointerMove = (e: PointerEvent) => {
-    if (this.paused || this.transitionMode !== "idle") return;
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
 
@@ -636,6 +1115,30 @@ export class MyWorldScene {
 
     this.rawPointer.set(nx, ny);
     this.pointerInViewport = true;
+
+    if (this.phase === "rift") {
+      // Smooth cursor tracking & subtle border enlargement along the Rift periphery
+      this.raycaster.setFromCamera(this.rawPointer, this.camera);
+      const hit = new THREE.Vector3();
+      if (this.raycaster.ray.intersectPlane(this.riftPlane, hit)) {
+        const lx = ((hit.x - this.riftPortal.mesh.position.x) / 5.9) * 2.08;
+        const ly = ((hit.y - this.riftPortal.mesh.position.y) / 5.5) * 1.94;
+
+        this.targetEdgeCursor.set(
+          THREE.MathUtils.clamp(lx, -0.82, 0.82),
+          THREE.MathUtils.clamp(ly, -0.86, 0.86)
+        );
+
+        const ellipseRadius = Math.hypot(lx / 0.34, ly / 0.62);
+        const distFromRim = Math.abs(ellipseRadius - 1.0);
+        const rimProx = THREE.MathUtils.smoothstep(1.15 - distFromRim, 0.0, 1.0);
+        const insideBoost = ellipseRadius < 1.0 ? 0.55 : 0.0;
+        this.targetEdgeProximity = Math.min(1.0, Math.max(rimProx, insideBoost));
+      }
+      return;
+    }
+
+    if (this.phase !== "idle") return;
 
     this.raycaster.setFromCamera(this.rawPointer, this.camera);
     const hitPoint = new THREE.Vector3();
@@ -664,15 +1167,15 @@ export class MyWorldScene {
 
   private handlePointerLeave = () => {
     this.pointerInViewport = false;
-    if (this.hoveredPortalId !== null && this.transitionMode === "idle") {
+    this.targetEdgeProximity = 0;
+    if (this.hoveredPortalId !== null && this.phase === "idle") {
       this.updateHoveredPortal(null);
     }
   };
 
   private handleClick = (e: MouseEvent) => {
-    if (this.paused || this.transitionMode !== "idle") return;
+    if (this.phase !== "idle") return;
 
-    // Fresh raycast directly at click coordinates so rapid clicks / touch taps always hit accurately
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -685,7 +1188,7 @@ export class MyWorldScene {
         : this.hoveredPortalId;
 
     if (hitPortalId) {
-      this.diveIntoPortal(hitPortalId);
+      this.enterPortal(hitPortalId);
     }
   };
 
@@ -727,97 +1230,128 @@ export class MyWorldScene {
   private animate = () => {
     if (this.disposed) return;
     this.rafId = window.requestAnimationFrame(this.animate);
-    if (this.paused) return;
 
     const delta = Math.min(this.clock.getDelta(), 0.033);
     const elapsed = this.clock.getElapsedTime();
-    const isIdle = this.transitionMode === "idle";
+    const isIdle = this.phase === "idle";
+    const isRift = this.phase === "rift";
+    const reduced = prefersReducedMotion();
 
-    const targetPtrX = isIdle && this.pointerInViewport ? this.rawPointer.x : Math.sin(elapsed * 0.25) * 0.05;
-    const targetPtrY = isIdle && this.pointerInViewport ? this.rawPointer.y : Math.cos(elapsed * 0.21) * 0.03;
+    const targetPtrX =
+      (isIdle || isRift) && this.pointerInViewport
+        ? this.rawPointer.x
+        : Math.sin(elapsed * 0.25) * 0.05;
+    const targetPtrY =
+      (isIdle || isRift) && this.pointerInViewport
+        ? this.rawPointer.y
+        : Math.cos(elapsed * 0.21) * 0.03;
     this.smoothPointer.x += (targetPtrX - this.smoothPointer.x) * 0.06;
     this.smoothPointer.y += (targetPtrY - this.smoothPointer.y) * 0.06;
 
-    const camParallaxScale = isIdle ? 1.0 : 0.12;
-    this.camera.position.x += (this.smoothPointer.x * 0.22 * camParallaxScale - this.camera.position.x) * 0.06;
-    this.camera.position.y += (this.smoothPointer.y * 0.14 * camParallaxScale - this.camera.position.y) * 0.06;
-    this.camera.position.z = this.baseCameraZ + this.diveCamera.zOffset;
-    if (Math.abs(this.camera.fov - this.diveCamera.fov) > 0.01) {
-      this.camera.fov = this.diveCamera.fov;
-      this.camera.updateProjectionMatrix();
-    }
-    this.camera.lookAt(0, isIdle ? -0.05 : 0, 0);
+    const camParallaxX = isIdle ? 0.22 : isRift ? (reduced ? 0 : 0.14) : 0.02;
+    const camParallaxY = isIdle ? 0.14 : isRift ? (reduced ? 0 : 0.09) : 0.015;
+    const desiredCamX = this.smoothPointer.x * camParallaxX + this.camTransitionOffset.x;
+    const desiredCamY = this.smoothPointer.y * camParallaxY + this.camTransitionOffset.y;
+    const camLerp = isIdle || isRift ? 0.06 : 0.22;
+    this.camera.position.x += (desiredCamX - this.camera.position.x) * camLerp;
+    this.camera.position.y += (desiredCamY - this.camera.position.y) * camLerp;
+    this.camera.position.z = this.baseCameraZ + this.camTransitionOffset.z;
+    this.camera.lookAt(
+      this.camTransitionLook.x,
+      isIdle ? -0.05 : this.camTransitionLook.y,
+      this.camTransitionLook.z
+    );
 
-    // 1. Update Cosmic Backdrop & Central Sphere
+    // 1. Unified Morphing Cosmic Backdrop
     this.backdrop.uniforms.uTime.value = elapsed;
     this.backdrop.uniforms.uPointer.value.copy(this.smoothPointer);
 
-    this.centralSphere.uniforms.uTime.value = elapsed;
-    this.centralSphere.uniforms.uPointer.value.copy(this.smoothPointer);
-    this.centralSphere.mesh.position.x = -this.smoothPointer.x * 0.14;
-    this.centralSphere.mesh.position.y = 0.20 - this.smoothPointer.y * 0.10 + Math.sin(elapsed * 0.55) * 0.04;
-    this.centralSphere.mesh.position.z = this.diveCamera.sphereZ;
-    this.centralSphere.mesh.scale.setScalar(this.diveCamera.sphereScale);
-
-    // 2. Update Ambient Depth-of-Field Dust
-    this.ambientDust.uniforms.uTime.value = elapsed;
-    this.ambientDust.uniforms.uPointer.value.copy(this.smoothPointer);
-    this.ambientDust.points.position.z = this.diveCamera.dustPushZ;
-
-    // 3. Update GPU Particle Humanoid Simulation
-    const targetActive =
-      isIdle && this.pointerInViewport && !this.hoveredPortalId
-        ? 1.0
-        : isIdle && this.pointerInViewport
-          ? 0.55
-          : 0.0;
-    this.pointerActiveStrength += (targetActive - this.pointerActiveStrength) * 0.14;
-
-    if (this.hasInitialCursorPos && delta > 0.0001) {
-      const instantVel = this.cursorWorld3D
-        .clone()
-        .sub(this.prevCursorWorld3D)
-        .divideScalar(delta);
-      this.cursorVel3D.lerp(instantVel, 0.35);
-      this.prevCursorWorld3D.copy(this.cursorWorld3D);
-    } else {
-      this.cursorVel3D.multiplyScalar(0.85);
+    // 2. Central Sphere, Ambient Dust & Vortex Particles
+    const stageActive = this.sceneReveal.value > 0.002 || this.centralSphere.uniforms.uOpacity.value > 0.002;
+    this.centralSphere.mesh.visible = this.centralSphere.uniforms.uOpacity.value > 0.002;
+    if (this.centralSphere.mesh.visible) {
+      this.centralSphere.uniforms.uTime.value = elapsed;
+      this.centralSphere.uniforms.uPointer.value.copy(this.smoothPointer);
+      this.centralSphere.mesh.position.x = -this.smoothPointer.x * 0.14;
+      this.centralSphere.mesh.position.y =
+        0.20 - this.smoothPointer.y * 0.10 + Math.sin(elapsed * 0.55) * 0.04;
     }
 
-    const targetHeadYaw =
-      isIdle && this.pointerInViewport
-        ? THREE.MathUtils.clamp(this.rawPointer.x * 0.46, -0.44, 0.48)
-        : Math.sin(elapsed * 0.32) * 0.04;
-    const targetHeadPitch =
-      isIdle && this.pointerInViewport
-        ? THREE.MathUtils.clamp(-this.rawPointer.y * 0.22, -0.19, 0.19)
-        : Math.cos(elapsed * 0.26) * 0.025;
-    const headLerp = 1 - Math.pow(1 - 0.085, delta * 60);
-    this.headYaw += (targetHeadYaw - this.headYaw) * headLerp;
-    this.headPitch += (targetHeadPitch - this.headPitch) * headLerp;
+    this.ambientDust.points.visible = this.ambientDust.uniforms.uOpacity.value > 0.002;
+    if (this.ambientDust.points.visible) {
+      this.ambientDust.uniforms.uTime.value = elapsed;
+      this.ambientDust.uniforms.uPointer.value.copy(this.smoothPointer);
+    }
 
-    this.humanoid.update(
-      this.renderer,
-      elapsed,
-      delta,
-      this.cursorWorld3D,
-      this.cursorVel3D,
-      this.pointerActiveStrength,
-      this.sceneReveal.value,
-      this.headYaw,
-      this.headPitch
-    );
+    this.transitionVortex.points.visible = this.transitionVortex.uniforms.uStrength.value > 0.002;
+    if (this.transitionVortex.points.visible) {
+      this.transitionVortex.uniforms.uTime.value = elapsed;
+    }
 
-    // 4. Update Each Independent Glass Portal
+    // 3. GPU Particle Humanoid Simulation (only runs when visible -> saves GPU during Rift View)
+    this.humanoid.points.visible = this.sceneReveal.value > 0.002;
+    if (stageActive && this.humanoid.points.visible) {
+      const targetActive =
+        isIdle && this.pointerInViewport && !this.hoveredPortalId
+          ? 1.0
+          : isIdle && this.pointerInViewport
+            ? 0.55
+            : 0.0;
+      this.pointerActiveStrength += (targetActive - this.pointerActiveStrength) * 0.14;
+
+      if (this.hasInitialCursorPos && delta > 0.0001) {
+        const instantVel = this.cursorWorld3D
+          .clone()
+          .sub(this.prevCursorWorld3D)
+          .divideScalar(delta);
+        this.cursorVel3D.lerp(instantVel, 0.35);
+        this.prevCursorWorld3D.copy(this.cursorWorld3D);
+      } else {
+        this.cursorVel3D.multiplyScalar(0.85);
+      }
+
+      const targetHeadYaw =
+        isIdle && this.pointerInViewport
+          ? THREE.MathUtils.clamp(this.rawPointer.x * 0.46, -0.44, 0.48)
+          : Math.sin(elapsed * 0.32) * 0.04;
+      const targetHeadPitch =
+        isIdle && this.pointerInViewport
+          ? THREE.MathUtils.clamp(-this.rawPointer.y * 0.22, -0.19, 0.19)
+          : Math.cos(elapsed * 0.26) * 0.025;
+      const headLerp = 1 - Math.pow(1 - 0.085, delta * 60);
+      this.headYaw += (targetHeadYaw - this.headYaw) * headLerp;
+      this.headPitch += (targetHeadPitch - this.headPitch) * headLerp;
+
+      this.humanoid.update(
+        this.renderer,
+        elapsed,
+        delta,
+        this.cursorWorld3D,
+        this.cursorVel3D,
+        this.pointerActiveStrength,
+        this.sceneReveal.value,
+        this.headYaw,
+        this.headPitch
+      );
+    }
+
+    // 4. Four Independent Glass Portals
     for (const portal of this.portals) {
+      const isVisiblePortal = portal.uniforms.uReveal.value > 0.002;
+      portal.mesh.visible = isVisiblePortal;
+      if (!isVisiblePortal && !isIdle) continue;
+
       const cfg = portal.config;
       const st = portal.state;
-      const isActiveDivePortal =
-        this.transitionMode !== "idle" && cfg.id === this.activePortalId;
+      const isActiveFlashPortal =
+        this.phase !== "idle" &&
+        this.transitionMode === "flash-rift" &&
+        cfg.id === this.activePortalId;
 
-      if (!isActiveDivePortal) {
+      if (!isActiveFlashPortal) {
         const floatY = Math.sin(elapsed * cfg.floatSpeed + cfg.floatPhase) * cfg.floatAmp;
-        const floatX = Math.cos(elapsed * cfg.floatSpeed * 0.72 + cfg.floatPhase) * (cfg.floatAmp * 0.45);
+        const floatX =
+          Math.cos(elapsed * cfg.floatSpeed * 0.72 + cfg.floatPhase) * (cfg.floatAmp * 0.45);
         const floatTilt = Math.sin(elapsed * cfg.floatSpeed * 0.65 + cfg.floatPhase) * 0.015;
 
         const ptrInfluence = isIdle && this.pointerInViewport ? 1 : 0.15;
@@ -848,18 +1382,89 @@ export class MyWorldScene {
       }
 
       portal.mesh.position.set(
-        st.currentPos.x + st.diveOffset.x,
-        st.currentPos.y + st.diveOffset.y,
-        st.currentPos.z + st.diveOffset.z
+        st.currentPos.x + st.transitionOffset.x,
+        st.currentPos.y + st.transitionOffset.y,
+        st.currentPos.z + st.transitionOffset.z
       );
       portal.mesh.rotation.copy(st.currentRot);
-      portal.mesh.scale.setScalar(cfg.scale * this.portalScaleMult * st.hoverScale * st.diveScale);
+      const basePortalScale =
+        cfg.scale * this.portalScaleMult * st.hoverScale * st.transitionScale;
+      portal.mesh.scale.set(basePortalScale, basePortalScale * st.transitionScaleY, 1);
 
       portal.uniforms.uTime.value = elapsed;
       portal.uniforms.uInternalParallax.value.set(
         (st.currentRot.y - cfg.baseRotation[1]) * 3.5,
         -(st.currentRot.x - cfg.baseRotation[0]) * 3.5
       );
+    }
+
+    // 5. In-Scene Dimensional Rift Portal, Sparks & Same-World Lateral Fragments
+    const riftActive = this.riftPortal.mesh.visible && this.riftPortal.uniforms.uReveal.value > 0.002;
+    if (riftActive) {
+      const edgeLerp = 1 - Math.pow(1 - 0.085, delta * 60);
+      if (!isRift || !this.pointerInViewport || reduced) {
+        this.targetEdgeCursor.set(
+          reduced ? 0 : Math.sin(elapsed * 0.45) * 0.22,
+          reduced ? 0 : Math.cos(elapsed * 0.38) * 0.32
+        );
+        if (!isRift || !this.pointerInViewport) this.targetEdgeProximity = 0;
+      }
+      this.smoothEdgeCursor.lerp(this.targetEdgeCursor, edgeLerp);
+      this.smoothEdgeProximity += (this.targetEdgeProximity - this.smoothEdgeProximity) * edgeLerp;
+
+      const targetScale = reduced || !isRift ? 1.0 : 1.0 + this.smoothEdgeProximity * 0.058;
+      this.smoothRiftScale += (targetScale - this.smoothRiftScale) * edgeLerp;
+
+      const riftParallaxWeight = isRift && !reduced ? 1.0 : 0.0;
+      this.riftPortal.uniforms.uTime.value = elapsed;
+      this.riftPortal.uniforms.uPointer.value.copy(this.smoothPointer);
+      this.riftPortal.uniforms.uEdgeCursor.value.copy(this.smoothEdgeCursor);
+      this.riftPortal.uniforms.uEdgeProximity.value = reduced || !isRift ? 0 : this.smoothEdgeProximity;
+      this.riftPortal.uniforms.uRiftScale.value = this.smoothRiftScale;
+      this.riftPortal.mesh.scale.setScalar(this.riftBaseScale.value);
+      this.riftPortal.mesh.position.set(
+        this.riftPos.x +
+          riftParallaxWeight *
+            (-this.smoothPointer.x * 0.07 + this.smoothEdgeCursor.x * 0.06 * this.smoothEdgeProximity),
+        this.riftPos.y +
+          riftParallaxWeight *
+            (-this.smoothPointer.y * 0.05 +
+              this.smoothEdgeCursor.y * 0.05 * this.smoothEdgeProximity +
+              Math.sin(elapsed * 0.6) * 0.025),
+        this.riftPos.z
+      );
+    }
+
+    if (this.riftSparks.points.visible && this.riftSparks.uniforms.uReveal.value > 0.002) {
+      this.riftSparks.uniforms.uTime.value = elapsed;
+      this.riftSparks.uniforms.uPointer.value.copy(this.smoothPointer);
+      this.riftSparks.uniforms.uEdgeCursor.value.copy(this.smoothEdgeCursor);
+      this.riftSparks.uniforms.uEdgeProximity.value = reduced || !isRift ? 0 : this.smoothEdgeProximity;
+      this.riftSparks.uniforms.uRiftScale.value = this.smoothRiftScale;
+      this.riftSparks.points.position.set(this.riftPos.x, this.riftPos.y + 0.02, 0);
+    }
+
+    for (const slot of this.fragmentSlots) {
+      if (!slot.mesh.visible || slot.uniforms.uReveal.value <= 0.002) continue;
+      const floatY = reduced ? 0 : Math.sin(elapsed * 0.65 + slot.slotIndex * 2.1) * 0.08;
+      const floatX = reduced ? 0 : Math.cos(elapsed * 0.48 + slot.slotIndex * 1.7) * 0.04;
+
+      const spread = this.fragmentSpread.value;
+      const targetX =
+        slot.basePos.x * this.layoutScaleX * spread +
+        floatX -
+        (reduced || !isRift ? 0 : this.rawPointer.x * slot.parallaxAmp[0]);
+      const targetY =
+        slot.basePos.y * spread +
+        floatY -
+        (reduced || !isRift ? 0 : this.rawPointer.y * slot.parallaxAmp[1]);
+
+      const lerpAlpha = 1 - Math.pow(1 - slot.damping, delta * 60);
+      slot.currentPos.x += (targetX - slot.currentPos.x) * lerpAlpha;
+      slot.currentPos.y += (targetY - slot.currentPos.y) * lerpAlpha;
+
+      slot.mesh.position.set(slot.currentPos.x, slot.currentPos.y, slot.basePos.z);
+      slot.uniforms.uTime.value = elapsed;
     }
 
     this.composer.render();
@@ -895,6 +1500,13 @@ export class MyWorldScene {
     this.centralSphere.material.dispose();
     this.ambientDust.geometry.dispose();
     this.ambientDust.material.dispose();
+    this.transitionVortex.geometry.dispose();
+    this.transitionVortex.material.dispose();
+    this.riftPortal.geometry.dispose();
+    this.riftPortal.material.dispose();
+    this.riftSparks.geometry.dispose();
+    this.riftSparks.material.dispose();
+    this.fragmentSlots.forEach((s) => s.dispose());
     this.humanoid.dispose();
     this.portals.forEach((p) => p.dispose());
     this.composer.dispose();

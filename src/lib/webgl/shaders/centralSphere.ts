@@ -116,10 +116,6 @@ void main() {
   col += mix(arcColB, iceHighlight, 0.50) * boltCore2 * 0.92 * pulseBoost;
   col += mix(icyCyan, electricMagenta, smoothstep(-0.3, 0.5, sin(angle * 3.0))) * tendril * 0.48;
 
-  // Fine outer geometric orbital ring
-  float outerRing = exp(-abs(r - 0.815) * 260.0);
-  col += vec3(0.24, 0.42, 0.78) * outerRing * 0.16;
-
   float alpha = clamp(
     innerCloud * 0.82
     + fresnel * insideMask * 0.72
@@ -128,8 +124,7 @@ void main() {
     + boltCore1
     + boltGlow2 * 0.48
     + boltCore2
-    + tendril * 0.58
-    + outerRing * 0.22,
+    + tendril * 0.58,
     0.0,
     1.0
   );

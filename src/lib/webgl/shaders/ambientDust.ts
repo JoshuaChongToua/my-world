@@ -8,6 +8,7 @@ attribute vec3 aColor;
 
 uniform float uTime;
 uniform float uPixelRatio;
+uniform float uOpacity;
 uniform vec2 uPointer;
 
 varying vec3 vColor;
@@ -38,7 +39,7 @@ void main() {
   gl_PointSize = clamp(ptSize, 1.2, 26.0);
 
   vColor = aColor;
-  vAlpha = twinkle * mix(0.55, 0.16, vBlur);
+  vAlpha = twinkle * mix(0.55, 0.16, vBlur) * uOpacity;
 }
 `;
 
@@ -114,6 +115,7 @@ export function createAmbientDust(count = 750) {
   const uniforms = {
     uTime: { value: 0 },
     uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
+    uOpacity: { value: 1.0 },
     uPointer: { value: new THREE.Vector2(0, 0) },
   };
 

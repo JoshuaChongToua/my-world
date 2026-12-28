@@ -2,141 +2,116 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import gsap from "gsap";
-import { RiftScene } from "@/lib/webgl/RiftScene";
+import { PortalTransitionMode, TransitionPhase } from "@/lib/transitionConfig";
 import { getWorldById, WORLDS } from "@/lib/worlds";
 
 interface RiftWorldViewProps {
+  /** Current state machine phase — pure transparent DOM HUD over the unified WebGL canvas */
+  phase: TransitionPhase;
   worldId: string;
+  transitionMode: PortalTransitionMode;
   onSelectWorld: (nextWorldId: string) => void;
   onReturnToStage: () => void;
-  onRiftReady?: () => void;
+  onPulseRift: () => void;
 }
 
+/**
+ * Pure transparent DOM HUD & SVG callout overlay for the Dimensional Rift View.
+ * Renders directly over the single continuous WebGL canvas in MyWorldScene ->
+ * ZERO second canvas, ZERO opaque page cover, ZERO handoff freeze!
+ */
 export function RiftWorldView({
+  phase,
   worldId,
+  transitionMode,
   onSelectWorld,
   onReturnToStage,
-  onRiftReady,
+  onPulseRift,
 }: RiftWorldViewProps) {
-  const rootRef = useRef<HTMLDivElement>(null);
-  const canvasHostRef = useRef<HTMLDivElement>(null);
-  const sceneRef = useRef<RiftScene | null>(null);
-  const textGroupRef = useRef<HTMLDivElement>(null);
+  const hudLayerRef = useRef<HTMLDivElement>(null);
+  const calloutSvgRef = useRef<SVGSVGElement>(null);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [soundOn, setSoundOn] = useState(false);
   const [enteringFeedback, setEnteringFeedback] = useState(false);
-  const isReturningRef = useRef(false);
-  const readyCalledRef = useRef(false);
 
+  const prevPhaseRef = useRef<TransitionPhase>("idle");
   const activeWorld = getWorldById(worldId);
+  const isVisible = phase === "rift";
 
-  // Mount WebGL RiftScene with StrictMode-safe GSAP context and guaranteed reveal
+  // Smooth HUD typography & callout leader-line fade-in/out synced with unified WebGL Rift opening
   useEffect(() => {
-    const container = canvasHostRef.current;
-    const root = rootRef.current;
-    if (!container) return;
+    const prev = prevPhaseRef.current;
+    prevPhaseRef.current = phase;
 
-    isReturningRef.current = false;
-    readyCalledRef.current = false;
-
-    let scene: RiftScene | null = null;
-    try {
-      scene = new RiftScene(container, worldId);
-      sceneRef.current = scene;
-    } catch {
-      sceneRef.current = null;
+    if (phase === "entering") {
+      setMenuOpen(false);
+      setEnteringFeedback(false);
+      return;
     }
 
-    const notifyReady = () => {
-      if (readyCalledRef.current) return;
-      readyCalledRef.current = true;
-      onRiftReady?.();
-    };
-
-    const ctx = gsap.context(() => {
-      if (root) {
+    if (phase === "rift" && prev !== "rift") {
+      if (calloutSvgRef.current) {
+        gsap.killTweensOf(calloutSvgRef.current);
         gsap.fromTo(
-          root,
-          { opacity: 0, scale: 1.05 },
-          {
-            opacity: 1,
-            scale: 1,
-            duration: 0.54,
-            ease: "power3.out",
-            onComplete: notifyReady,
-          }
+          calloutSvgRef.current,
+          { opacity: 0 },
+          { opacity: 1, duration: 0.90, delay: 0.25, ease: "power2.out" }
         );
-      } else {
-        notifyReady();
       }
-    }, rootRef);
+      if (hudLayerRef.current) {
+        gsap.killTweensOf(hudLayerRef.current);
+        gsap.fromTo(
+          hudLayerRef.current,
+          { opacity: 0 },
+          { opacity: 1, duration: 0.85, delay: 0.16, ease: "power2.out" }
+        );
+      }
+      return;
+    }
 
-    // Safety fallback in case entrance animation is interrupted
-    const readyTimer = window.setTimeout(notifyReady, 700);
+    if (phase === "exiting" || phase === "idle") {
+      setMenuOpen(false);
+      if (hudLayerRef.current) {
+        gsap.killTweensOf(hudLayerRef.current);
+        gsap.to(hudLayerRef.current, { opacity: 0, duration: 0.18, ease: "power2.in" });
+      }
+      if (calloutSvgRef.current) {
+        gsap.killTweensOf(calloutSvgRef.current);
+        gsap.to(calloutSvgRef.current, { opacity: 0, duration: 0.16, ease: "power2.in" });
+      }
+    }
+  }, [phase]);
 
-    return () => {
-      window.clearTimeout(readyTimer);
-      ctx.revert();
-      scene?.dispose();
-      sceneRef.current = null;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Update WebGL scene & editorial HUD when switching worlds via the Menu
+  // Animate world title & subtitle gently when switching dimensions via Menu
   useEffect(() => {
-    sceneRef.current?.setWorld(worldId);
+    if (phase !== "rift") return;
     setEnteringFeedback(false);
 
-    if (textGroupRef.current) {
+    if (hudLayerRef.current) {
       gsap.fromTo(
-        textGroupRef.current.querySelectorAll(".rift-animate"),
+        hudLayerRef.current.querySelectorAll(".rift-animate"),
         { opacity: 0, y: 10 },
         {
           opacity: 1,
           y: 0,
-          duration: 0.65,
+          duration: 0.60,
           stagger: 0.06,
           ease: "power3.out",
           overwrite: "auto",
         }
       );
     }
-  }, [worldId]);
+  }, [worldId, phase]);
 
   const handleReturn = useCallback(() => {
-    if (isReturningRef.current) return;
-    isReturningRef.current = true;
+    if (phase !== "rift") return;
     setMenuOpen(false);
+    onReturnToStage();
+  }, [onReturnToStage, phase]);
 
-    const root = rootRef.current;
-    let returned = false;
-    const finishReturn = () => {
-      if (returned) return;
-      returned = true;
-      onReturnToStage();
-    };
-
-    // Anti-freeze safety guarantee for return transition
-    window.setTimeout(finishReturn, 550);
-
-    if (root) {
-      gsap.killTweensOf(root);
-      gsap.to(root, {
-        opacity: 0,
-        scale: 0.94,
-        duration: 0.38,
-        ease: "power2.in",
-        onComplete: finishReturn,
-      });
-    } else {
-      finishReturn();
-    }
-  }, [onReturnToStage]);
-
-  // Escape key closes Menu or returns cleanly to the 4-portal stage
   useEffect(() => {
+    if (!isVisible) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (menuOpen) setMenuOpen(false);
@@ -145,36 +120,30 @@ export function RiftWorldView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleReturn, menuOpen]);
+  }, [handleReturn, isVisible, menuOpen]);
 
   const handleEnterWorld = () => {
-    sceneRef.current?.pulseRift();
+    onPulseRift();
     setEnteringFeedback(true);
     window.setTimeout(() => setEnteringFeedback(false), 1600);
   };
 
   return (
     <section
-      ref={rootRef}
-      className="fixed inset-0 z-30 h-screen w-screen overflow-hidden bg-[#020106]"
+      data-transition-mode={transitionMode}
+      style={{
+        visibility: isVisible ? "visible" : "hidden",
+      }}
+      className={`pointer-events-none fixed inset-0 z-30 h-screen w-screen overflow-hidden ${
+        isVisible ? "" : "opacity-0"
+      }`}
       aria-label={`Dimensional rift view — ${activeWorld.title}`}
+      aria-hidden={!isVisible}
     >
-      {/* Full-Viewport WebGL Rift Layer */}
-      <div ref={canvasHostRef} className="absolute inset-0 z-0 h-full w-full" />
-
-      {/* Subtle Edge Vignette */}
-      <div
-        className="pointer-events-none absolute inset-0 z-[5]"
-        style={{
-          background:
-            "radial-gradient(circle at 50% 50%, rgba(0,0,0,0) 54%, rgba(2,1,6,0.52) 100%)",
-        }}
-        aria-hidden="true"
-      />
-
-      {/* Precision SVG Callout Leader Lines matching the Rift View reference */}
+      {/* Precision SVG Callout Leader Lines */}
       <svg
-        className="pointer-events-none absolute inset-0 z-10 h-full w-full"
+        ref={calloutSvgRef}
+        className="pointer-events-none absolute inset-0 z-10 h-full w-full opacity-0"
         viewBox="0 0 1440 810"
         preserveAspectRatio="none"
         aria-hidden="true"
@@ -189,7 +158,6 @@ export function RiftWorldView({
           </filter>
         </defs>
 
-        {/* Upper-left callout line: horizontal rule under title -> diagonal to rift upper-left lip */}
         <polyline
           points="248,182 518,182 604,230"
           fill="none"
@@ -213,7 +181,6 @@ export function RiftWorldView({
           strokeWidth="0.9"
         />
 
-        {/* Lower-right callout line: rift lower-right lip -> diagonal -> horizontal rule under "Enter world" */}
         <polyline
           points="832,572 930,636 1168,636"
           fill="none"
@@ -240,22 +207,20 @@ export function RiftWorldView({
 
       {/* Editorial DOM HUD Layer */}
       <div
-        ref={textGroupRef}
-        className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between px-6 py-6 sm:px-10 sm:py-8 md:px-14 md:py-10"
+        ref={hudLayerRef}
+        className="pointer-events-none absolute inset-0 z-20 opacity-0 select-none"
       >
-        {/* Top Bar: MY WORLD (return trigger) & Sound / Menu */}
-        <header className="flex items-center justify-between w-full">
+        {/* Top Navigation Bar */}
+        <header className="flex items-center justify-between px-8 pt-7 sm:px-12 sm:pt-9">
           <button
             type="button"
             onClick={handleReturn}
-            className="pointer-events-auto group inline-flex items-center gap-2.5 text-left font-[var(--font-space)] text-[13px] sm:text-[14px] font-normal uppercase tracking-[0.28em] text-white/90 transition-all duration-300 hover:text-white focus:outline-none cursor-pointer"
-            title="Retour aux 4 portails"
+            className="pointer-events-auto group flex items-center gap-3 text-[15px] font-medium tracking-[0.26em] text-white/92 transition-colors duration-300 hover:text-white focus:outline-none sm:text-[17px]"
+            aria-label="Return to My World main stage"
           >
-            <span className="transition-all duration-300 group-hover:drop-shadow-[0_0_12px_rgba(125,211,252,0.75)]">
-              MY WORLD
-            </span>
-            <span className="text-[11px] tracking-[0.14em] text-white/45 opacity-0 -translate-x-1 transition-all duration-300 group-hover:opacity-100 group-hover:translate-x-0">
-              ← Portals
+            <span>MY WORLD</span>
+            <span className="text-[11px] font-light tracking-[0.14em] text-white/45 opacity-0 transition-opacity duration-300 group-hover:opacity-100">
+              ← RETURN
             </span>
           </button>
 
@@ -263,109 +228,118 @@ export function RiftWorldView({
             <button
               type="button"
               onClick={() => setSoundOn((prev) => !prev)}
-              className="font-[var(--font-serif)] italic text-[17px] sm:text-[18px] tracking-[0.03em] text-white/80 transition-colors duration-300 hover:text-white focus:outline-none cursor-pointer"
+              className="font-serif text-[16px] italic tracking-[0.03em] text-white/75 transition-colors duration-300 hover:text-white focus:outline-none sm:text-[18px]"
             >
               {soundOn ? "Sound · On" : "Sound"}
             </button>
             <button
               type="button"
               onClick={() => setMenuOpen((prev) => !prev)}
-              className="font-[var(--font-serif)] italic text-[17px] sm:text-[18px] tracking-[0.03em] text-white/85 transition-colors duration-300 hover:text-white focus:outline-none cursor-pointer"
+              className="font-serif text-[16px] italic tracking-[0.03em] text-white/88 transition-colors duration-300 hover:text-white focus:outline-none sm:text-[18px]"
+              aria-expanded={menuOpen}
             >
               {menuOpen ? "Close" : "Menu"}
             </button>
           </nav>
         </header>
 
-        {/* Upper-left World Callout Metadata */}
+        {/* Upper-Left World Index & Title Callout */}
         <div
-          className="rift-animate pointer-events-none absolute"
-          style={{ left: "17.2%", top: "14.4%" }}
+          className="rift-animate absolute left-[17.2%] top-[13.8%] max-w-[340px]"
+          style={{ transform: "translateY(-4px)" }}
         >
-          <p className="font-[var(--font-space)] text-[10px] sm:text-[11px] font-normal uppercase tracking-[0.24em] text-white/65">
+          <p className="mb-1 text-[11px] font-normal tracking-[0.22em] text-white/65 sm:text-[12px]">
             {activeWorld.code}
           </p>
-          <h1 className="mt-1 font-[var(--font-space)] text-[22px] sm:text-[28px] md:text-[34px] font-medium uppercase leading-none tracking-[0.12em] text-white drop-shadow-[0_2px_18px_rgba(0,0,0,0.65)]">
+          <h1 className="font-display text-[26px] font-medium tracking-[0.14em] text-white drop-shadow-[0_0_24px_rgba(216,130,255,0.32)] sm:text-[34px]">
             {activeWorld.title}
           </h1>
         </div>
 
-        {/* Lower-right Enter World CTA */}
-        <div
-          className="rift-animate pointer-events-auto absolute"
-          style={{ left: "71.5%", top: "73.2%" }}
-        >
+        {/* Lower-Right "Enter world ↗" Callout */}
+        <div className="rift-animate pointer-events-auto absolute left-[71.5%] top-[74.5%] sm:left-[72%]">
           <button
             type="button"
             onClick={handleEnterWorld}
-            className="group inline-flex items-center gap-2.5 font-[var(--font-serif)] italic text-[19px] sm:text-[22px] md:text-[24px] font-normal tracking-[0.02em] text-white/90 transition-all duration-300 hover:text-white focus:outline-none cursor-pointer"
+            className="group flex items-center gap-2 font-serif text-[19px] italic tracking-[0.02em] text-white/92 transition-all duration-300 hover:text-white focus:outline-none sm:text-[23px]"
           >
-            <span className="transition-all duration-300 group-hover:drop-shadow-[0_0_14px_rgba(232,121,249,0.7)]">
-              {enteringFeedback ? "Rift Resonating" : "Enter world"}
+            <span className="transition-transform duration-300 group-hover:translate-x-0.5">
+              {enteringFeedback ? "Opening dimension…" : "Enter world"}
             </span>
-            <span
-              className="inline-block text-[16px] sm:text-[18px] not-italic text-white/80 transition-transform duration-300 group-hover:translate-x-1 group-hover:-translate-y-1 group-hover:text-cyan-200"
-              aria-hidden="true"
-            >
+            <span className="text-[16px] not-italic text-white/80 transition-transform duration-300 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 sm:text-[18px]">
               ↗
             </span>
           </button>
         </div>
 
-        {/* Bottom-left Editorial Subtitle + Subtle Back Control */}
-        <footer className="flex items-end justify-between w-full">
-          <p className="rift-animate font-[var(--font-serif)] italic text-[17px] sm:text-[19px] md:text-[21px] font-light tracking-[0.02em] text-white/85 drop-shadow-[0_2px_12px_rgba(0,0,0,0.7)]">
+        {/* Bottom-Left Poetic Subtitle */}
+        <div className="rift-animate absolute bottom-7 left-8 sm:bottom-9 sm:left-12">
+          <p className="font-serif text-[17px] italic tracking-[0.02em] text-white/82 sm:text-[20px]">
             {activeWorld.subtitle}
           </p>
+        </div>
 
+        {/* Bottom-Right Subtle Return Pill */}
+        <div className="pointer-events-auto absolute bottom-7 right-8 sm:bottom-9 sm:right-12">
           <button
             type="button"
             onClick={handleReturn}
-            className="pointer-events-auto font-[var(--font-space)] text-[11px] uppercase tracking-[0.22em] text-white/45 transition-colors duration-300 hover:text-white/90 focus:outline-none cursor-pointer"
+            className="text-[11px] font-light tracking-[0.2em] uppercase text-white/45 transition-colors duration-300 hover:text-white/90 focus:outline-none"
           >
             ← All Worlds
           </button>
-        </footer>
+        </div>
       </div>
 
-      {/* Dedicated HUD Menu for switching between the 4 worlds or returning home */}
+      {/* Dedicated World-Switching Drawer Overlay (ONLY place to switch worlds from Rift View) */}
       {menuOpen && (
-        <div className="pointer-events-auto absolute right-6 top-16 sm:right-10 sm:top-20 md:right-14 z-40 w-64 rounded-xl border border-white/15 bg-[#070412]/85 p-4 backdrop-blur-xl shadow-[0_20px_60px_rgba(0,0,0,0.75)]">
-          <p className="mb-3 font-[var(--font-space)] text-[10px] uppercase tracking-[0.24em] text-white/45">
-            Select Dimension
-          </p>
-          <div className="flex flex-col gap-1.5">
-            {WORLDS.map((w) => {
-              const isActive = w.id === activeWorld.id;
-              return (
-                <button
-                  key={w.id}
-                  type="button"
-                  onClick={() => {
-                    onSelectWorld(w.id);
-                    setMenuOpen(false);
-                  }}
-                  className={`flex items-center justify-between rounded-lg px-3 py-2 text-left transition-all duration-200 cursor-pointer ${
-                    isActive
-                      ? "bg-white/12 text-white"
-                      : "text-white/65 hover:bg-white/6 hover:text-white"
-                  }`}
-                >
-                  <span className="font-[var(--font-space)] text-[12px] tracking-[0.12em]">
-                    {w.title}
-                  </span>
-                  <span className="font-[var(--font-space)] text-[10px] tracking-[0.16em] text-white/45">
-                    0{w.index + 1}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-          <div className="mt-3 border-t border-white/10 pt-3">
+        <div className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-end bg-black/55 backdrop-blur-md">
+          <div className="mr-6 w-full max-w-sm rounded-2xl border border-white/15 bg-[#090414]/92 p-7 shadow-[0_0_60px_rgba(168,55,255,0.28)] sm:mr-12">
+            <div className="mb-5 flex items-center justify-between border-b border-white/10 pb-3">
+              <span className="text-[11px] tracking-[0.26em] uppercase text-white/55">
+                Select Dimension
+              </span>
+              <button
+                type="button"
+                onClick={() => setMenuOpen(false)}
+                className="text-xs tracking-[0.18em] uppercase text-white/60 hover:text-white"
+              >
+                Esc
+              </button>
+            </div>
+            <ul className="space-y-2">
+              {WORLDS.map((w) => {
+                const isActive = w.id === activeWorld.id;
+                return (
+                  <li key={w.id}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectWorld(w.id);
+                        setMenuOpen(false);
+                      }}
+                      className={`flex w-full items-center justify-between rounded-xl px-4 py-3 text-left transition-all duration-200 ${
+                        isActive
+                          ? "border border-fuchsia-400/40 bg-fuchsia-500/15 text-white"
+                          : "border border-transparent text-white/70 hover:border-white/10 hover:bg-white/5 hover:text-white"
+                      }`}
+                    >
+                      <div>
+                        <div className="text-sm font-medium tracking-[0.14em]">{w.title}</div>
+                        <div className="font-serif text-xs italic text-white/55">{w.subtitle}</div>
+                      </div>
+                      <span className="text-[11px] tracking-[0.2em] text-white/45">
+                        0{w.index + 1}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
             <button
               type="button"
               onClick={handleReturn}
-              className="w-full rounded-lg px-3 py-2 text-left font-[var(--font-serif)] italic text-[15px] text-cyan-200/85 transition-colors hover:bg-white/6 hover:text-white cursor-pointer"
+              className="mt-6 w-full rounded-xl border border-white/15 py-2.5 text-xs tracking-[0.22em] uppercase text-white/80 transition-colors hover:border-white/35 hover:text-white"
             >
               ← Return to Main Stage
             </button>

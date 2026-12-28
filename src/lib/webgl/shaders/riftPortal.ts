@@ -19,6 +19,7 @@ varying vec2 vUv;
 uniform float uTime;
 uniform vec2 uResolution;
 uniform vec2 uPointer;
+uniform float uAtmosphereReveal; // 0 = pure shared obsidian void at slit handoff, 1 = full galactic ribbons
 
 ${GLSL_NOISE_COMMON}
 
@@ -55,12 +56,17 @@ void main() {
   vec3 hotMagenta = vec3(0.56, 0.045, 0.42);
   vec3 icyCyan = vec3(0.025, 0.36, 0.66);
 
-  float dustDensity = smoothstep(-0.22, 0.68, cloudA * 0.72 + cloudB * 0.45);
-  col += deepViolet * (centralAura * 0.42 + (rightRibbon + leftRibbon) * 0.55) * (0.45 + 0.55 * dustDensity);
-  col += hotMagenta * smoothstep(0.05, 0.72, cloudB) * (centralAura * 0.35 + rightRibbon * 0.52 + leftRibbon * 0.48);
-  col += icyCyan * smoothstep(0.10, 0.76, cloudA) * (rightRibbon * 0.58 + lowerLeftWisp * 0.68 + centralAura * 0.24);
+  float atmo = smoothstep(0.0, 1.0, clamp(uAtmosphereReveal, 0.0, 1.0));
+  // Shared subtle central aura matching cosmicBackdrop's handoff state pixel-for-pixel!
+  vec3 handoffAura = vec3(0.075, 0.014, 0.19) * centralAura * 0.42;
 
-  // Fine granular cosmic stardust embedded in the ribbons
+  float dustDensity = smoothstep(-0.22, 0.68, cloudA * 0.72 + cloudB * 0.45);
+  vec3 ribbonCol = vec3(0.0);
+  ribbonCol += deepViolet * (centralAura * 0.42 + (rightRibbon + leftRibbon) * 0.55) * (0.45 + 0.55 * dustDensity);
+  ribbonCol += hotMagenta * smoothstep(0.05, 0.72, cloudB) * (centralAura * 0.35 + rightRibbon * 0.52 + leftRibbon * 0.48);
+  ribbonCol += icyCyan * smoothstep(0.10, 0.76, cloudA) * (rightRibbon * 0.58 + lowerLeftWisp * 0.68 + centralAura * 0.24);
+
+  // Fine granular cosmic stardust embedded in the ribbons (blooms smoothly as the rift opens!)
   vec2 cell = floor(sp * 150.0);
   vec2 local = fract(sp * 150.0) - 0.5;
   float r = hash21(cell);
@@ -69,11 +75,13 @@ void main() {
     float twinkle = 0.45 + 0.55 * sin(uTime * (1.8 + r * 4.2) + r * 48.0);
     float dotMask = smoothstep(0.24, 0.02, length(local)) * twinkle * inRibbon;
     vec3 tint = mix(vec3(0.28, 0.78, 1.0), vec3(0.95, 0.42, 0.88), fract(r * 23.1));
-    col += tint * dotMask * 0.38;
+    ribbonCol += tint * dotMask * 0.38;
   }
 
   float vig = smoothstep(1.18, 0.28, length(p * vec2(0.84, 1.02)));
-  col *= mix(0.10, 1.0, vig);
+  ribbonCol *= mix(0.10, 1.0, vig);
+
+  col += mix(handoffAura, ribbonCol, atmo);
 
   gl_FragColor = vec4(col, 1.0);
 }
@@ -85,6 +93,7 @@ export function createRiftBackdrop() {
     uTime: { value: 0 },
     uResolution: { value: new THREE.Vector2(1920, 1080) },
     uPointer: { value: new THREE.Vector2(0, 0) },
+    uAtmosphereReveal: { value: 0 },
   };
   const material = new THREE.ShaderMaterial({
     vertexShader: riftBackdropVert,
@@ -253,6 +262,7 @@ uniform sampler2D uPrevTexture;
 uniform float uMorph;
 uniform float uTime;
 uniform float uReveal;
+uniform float uOpenProgress; // 0 = thin electric vertical slit, 1 = full horizontal organic rift
 uniform float uPulse;
 uniform vec2 uPointer;
 uniform vec2 uEdgeCursor;    // smoothed, clamped cursor pos in rift local coordinates
@@ -261,17 +271,22 @@ uniform float uRiftScale;     // 1.0 .. 1.06 subtle enlargement on rim hover/app
 
 ${GLSL_NOISE_COMMON}
 
-float riftSDF(vec2 p, float t) {
+float riftSDF(vec2 p, float t, float openFactor) {
   vec2 q = p;
-  q.x += sin(q.y * 2.8 + 0.5) * 0.042;
-  q.x *= 1.0 + 0.14 * smoothstep(-0.4, 0.7, q.y);
+  q.x += sin(q.y * 2.8 + 0.5) * (0.042 * openFactor);
+  q.x *= 1.0 + 0.14 * smoothstep(-0.4, 0.7, q.y) * openFactor;
 
-  vec2 radii = vec2(0.32, 0.60);
+  // Aperture starts at the exact same ~50% viewport height as the incoming portal slit,
+  // then expands organically BOTH horizontally (0.014 -> 0.32) and vertically (0.31 -> 0.60)!
+  float rx = mix(0.014, 0.32, smoothstep(0.0, 1.0, openFactor));
+  float ry = mix(0.31, 0.60, smoothstep(0.0, 1.0, openFactor));
+  vec2 radii = vec2(rx, ry);
   float baseDist = length(q / radii) - 1.0;
-  float d = baseDist * 0.36;
+  float d = baseDist * mix(0.11, 0.36, openFactor);
 
-  float warpA = fbm3(vec3(p * 2.5 + vec2(0.0, -t * 0.18), t * 0.15)) * 0.085;
-  float warpB = snoise(vec3(p * 6.2 + vec2(t * 0.12, -t * 0.32), t * 0.25)) * 0.028;
+  float warpScale = mix(0.28, 1.0, openFactor);
+  float warpA = fbm3(vec3(p * 2.5 + vec2(0.0, -t * 0.18), t * 0.15)) * 0.085 * warpScale;
+  float warpB = snoise(vec3(p * 6.2 + vec2(t * 0.12, -t * 0.32), t * 0.25)) * 0.028 * warpScale;
   float warpC = snoise(vec3(p * 14.0, t * 0.55)) * 0.010;
 
   return d + warpA + warpB + warpC;
@@ -283,21 +298,22 @@ void main() {
   vec2 p = rawP / max(uRiftScale, 1.0);
   float t = uTime;
 
+  float openFactor = clamp(uOpenProgress, 0.0, 1.0);
+
   // Localized magnetic border pull & living ripple toward cursor direction
   float distToCur = length(p - uEdgeCursor);
-  float rimAttract = exp(-distToCur * 2.15) * uEdgeProximity;
+  float rimAttract = exp(-distToCur * 2.15) * uEdgeProximity * openFactor;
   float rimRipple = sin(distToCur * 11.5 - t * 3.6) * 0.011 * rimAttract;
 
-  // Subtle organic shift of the plasma wall toward the cursor without moving the centered core
-  float sdBase = riftSDF(p, t);
+  float sdBase = riftSDF(p, t, openFactor);
   float sd = sdBase - rimAttract * 0.068 - rimRipple;
 
-  // --- 1. CRISP SELECTED WORLD ARTWORK INSIDE THE TEAR ---
-  float insideMask = smoothstep(0.014, -0.024, sd);
+  // --- 1. CRISP SELECTED WORLD ARTWORK INSIDE THE OPENING TEAR (ZERO stretch!) ---
+  float insideMask = smoothstep(0.014, -0.020, sd) * smoothstep(0.08, 0.36, openFactor);
 
   vec2 portalUv = (vUv - 0.5) * vec2(0.68, 1.18) + 0.5;
   portalUv -= uPointer * vec2(0.032, 0.020);
-  float openZoom = mix(1.20, 1.0, smoothstep(0.0, 1.0, uReveal)) + (uRiftScale - 1.0) * 0.55 + uPulse * 0.05;
+  float openZoom = 1.0 + (uRiftScale - 1.0) * 0.55 + uPulse * 0.05;
   portalUv = (portalUv - 0.5) / openZoom + 0.5;
 
   float innerLip = smoothstep(-0.075, 0.0, sd) * insideMask;
@@ -324,9 +340,9 @@ void main() {
   float flameA = fbm3(vec3((p - pullBias * 0.7) * 4.8 + flameWarp * 0.75, t * 0.34 + 2.1));
   float flameB = fbm3(vec3(p * 8.5 - flameWarp * 0.55, -t * 0.45 + 6.4));
 
-  float flameReach = 0.075 + rimAttract * 0.032;
-  float flameDist = sd - (flameA * flameReach + flameB * 0.032);
-  float outerFlame = smoothstep(0.32 + rimAttract * 0.06, 0.02, flameDist) * smoothstep(-0.045, 0.035, sd);
+  float flameReach = mix(0.025, 0.075, openFactor) + rimAttract * 0.032;
+  float flameDist = sd - (flameA * flameReach + flameB * mix(0.012, 0.032, openFactor));
+  float outerFlame = smoothstep(mix(0.11, 0.32, openFactor) + rimAttract * 0.06, 0.02, flameDist) * smoothstep(-0.045, 0.035, sd);
   float denseWall = exp(-pow((sd - 0.035) * 10.5, 2.0)) * (0.58 + 0.42 * smoothstep(-0.2, 0.65, flameA));
 
   float arcSpeed = 1.0 + rimAttract * 0.35;
@@ -386,6 +402,7 @@ export function createRiftPortal(initialTex: THREE.Texture) {
     uMorph: { value: 1 },
     uTime: { value: 0 },
     uReveal: { value: 0 },
+    uOpenProgress: { value: 0 },
     uPulse: { value: 0 },
     uPointer: { value: new THREE.Vector2(0, 0) },
     uEdgeCursor: { value: new THREE.Vector2(0, 0) },
@@ -418,6 +435,7 @@ attribute vec3 aColor;
 uniform float uTime;
 uniform float uPixelRatio;
 uniform float uReveal;
+uniform float uVortexDisperse; // 0 = normal perimeter sparks, 1 = outward swirling dispersion from central vortex
 uniform vec2 uPointer;
 uniform vec2 uEdgeCursor;
 uniform float uEdgeProximity;
@@ -429,7 +447,7 @@ varying float vAlpha;
 void main() {
   float life = fract(aPhase + uTime * aSpeed);
 
-  float ang = aAngle + life * 0.25 * (aPhase > 0.5 ? 1.0 : -1.0);
+  float ang = aAngle + life * 0.25 * (aPhase > 0.5 ? 1.0 : -1.0) + uVortexDisperse * 2.4;
   float baseX = cos(ang) * 0.96 * uRiftScale;
   float baseY = sin(ang) * 1.66 * uRiftScale;
   baseX -= sin(baseY * 1.6 + 0.5) * 0.12;
@@ -437,10 +455,15 @@ void main() {
   vec2 outDir = normalize(vec2(cos(ang) * 1.25, sin(ang) * 0.82));
   float eject = pow(life, 0.78) * (0.35 + aPhase * 1.05);
 
-  vec2 xy = vec2(
+  vec2 normalXy = vec2(
     baseX + outDir.x * eject - uPointer.x * 0.12,
     baseY + outDir.y * eject + life * 0.22 - uPointer.y * 0.08
   );
+
+  // During particle-vortex arrival, sparks burst outward from the central singularity
+  float burstR = (0.12 + aPhase * 2.8) * (1.0 - uVortexDisperse * 0.82);
+  vec2 vortexXy = vec2(cos(ang) * burstR * 1.35, sin(ang) * burstR * 1.15);
+  vec2 xy = mix(normalXy, vortexXy, uVortexDisperse);
 
   // Subtle magnetic lean of nearby sparks toward the cursor tracking along the rim
   vec2 cursorWorld = uEdgeCursor * vec2(2.8, 2.75);
@@ -523,6 +546,7 @@ export function createRiftSparks(count = 680) {
     uTime: { value: 0 },
     uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
     uReveal: { value: 0 },
+    uVortexDisperse: { value: 0 },
     uPointer: { value: new THREE.Vector2(0, 0) },
     uEdgeCursor: { value: new THREE.Vector2(0, 0) },
     uEdgeProximity: { value: 0 },

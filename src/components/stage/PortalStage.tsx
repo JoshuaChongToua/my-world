@@ -2,20 +2,32 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MyWorldScene } from "@/lib/webgl/MyWorldScene";
+import {
+  DEFAULT_TRANSITION_MODE,
+  PortalTransitionMode,
+  resolveTransitionMode,
+  TransitionPhase,
+} from "@/lib/transitionConfig";
 import { StageHUD } from "./StageHUD";
 import { RiftWorldView } from "./RiftWorldView";
 import { MagicSealPreloader } from "./MagicSealPreloader";
 
-type StageMode = "stage" | "diving" | "rift" | "emerging";
+interface PortalStageProps {
+  /** Optional explicit override ("flash-rift" | "particle-vortex"); defaults to DEFAULT_TRANSITION_MODE or ?transition=... */
+  transitionMode?: PortalTransitionMode;
+}
 
-export function PortalStage() {
+export function PortalStage({ transitionMode }: PortalStageProps) {
   const canvasHostRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<MyWorldScene | null>(null);
-  const modeRef = useRef<StageMode>("stage");
+  const phaseRef = useRef<TransitionPhase>("idle");
   const fallbackTimerRef = useRef<number | null>(null);
 
-  const [mode, setMode] = useState<StageMode>("stage");
+  // Strict State Machine: `idle` -> `entering` -> `rift` -> `exiting` -> `idle`
+  const [phase, setPhase] = useState<TransitionPhase>("idle");
   const [activeWorldId, setActiveWorldId] = useState<string>("tokyo-neon");
+  const [activeTransitionMode, setActiveTransitionMode] =
+    useState<PortalTransitionMode>(transitionMode ?? DEFAULT_TRANSITION_MODE);
 
   // Preloader state: visible immediately on first paint (z-50) with real WebGL loading progress
   const [loadProgress, setLoadProgress] = useState(0);
@@ -30,10 +42,17 @@ export function PortalStage() {
     }
   }, []);
 
-  const updateMode = useCallback((next: StageMode) => {
-    modeRef.current = next;
-    setMode(next);
+  const updatePhase = useCallback((next: TransitionPhase) => {
+    phaseRef.current = next;
+    setPhase(next);
   }, []);
+
+  // Resolve optional `?transition=particle-vortex|flash-rift` query param on mount
+  useEffect(() => {
+    const resolved = resolveTransitionMode(transitionMode);
+    setActiveTransitionMode(resolved);
+    sceneRef.current?.setTransitionMode(resolved);
+  }, [transitionMode]);
 
   useEffect(() => {
     const container = canvasHostRef.current;
@@ -41,45 +60,50 @@ export function PortalStage() {
 
     let disposed = false;
     let scene: MyWorldScene | null = null;
+    const initialMode = resolveTransitionMode(transitionMode);
 
-    // Yield one animation frame so the MagicSealPreloader paints & starts GSAP smoothly
-    // before synchronous SDF/WebGL shader setup runs cleanly in the background
     const initRaf = window.requestAnimationFrame(() => {
       if (disposed) return;
       try {
-        scene = new MyWorldScene(container, {
-          onProgress: (p) => {
-            if (!disposed) setLoadProgress((prev) => Math.max(prev, p));
-          },
-          onReady: () => {
-            if (!disposed) {
-              setLoadProgress(1);
-              setSceneReady(true);
-            }
-          },
-          onDiveStart: (portalId) => {
-            clearFallbackTimer();
-            setActiveWorldId(portalId);
-            updateMode("diving");
-            fallbackTimerRef.current = window.setTimeout(() => {
-              if (modeRef.current === "diving") {
-                updateMode("rift");
+        scene = new MyWorldScene(
+          container,
+          {
+            onProgress: (p) => {
+              if (!disposed) setLoadProgress((prev) => Math.max(prev, p));
+            },
+            onReady: () => {
+              if (!disposed) {
+                setLoadProgress(1);
+                setSceneReady(true);
               }
-            }, 1300);
+            },
+            onEnterStart: (portalId, mode) => {
+              clearFallbackTimer();
+              setActiveWorldId(portalId);
+              setActiveTransitionMode(mode);
+              updatePhase("entering");
+              // React-level anti-freeze safety ceiling
+              fallbackTimerRef.current = window.setTimeout(() => {
+                if (phaseRef.current === "entering") {
+                  updatePhase("rift");
+                }
+              }, 1500);
+            },
+            onEnterComplete: (portalId, mode) => {
+              clearFallbackTimer();
+              setActiveWorldId(portalId);
+              setActiveTransitionMode(mode);
+              updatePhase("rift");
+            },
+            onExitComplete: () => {
+              clearFallbackTimer();
+              updatePhase("idle");
+            },
           },
-          onDiveComplete: (portalId) => {
-            clearFallbackTimer();
-            setActiveWorldId(portalId);
-            updateMode("rift");
-          },
-          onEmergeComplete: () => {
-            clearFallbackTimer();
-            updateMode("stage");
-          },
-        });
+          initialMode
+        );
         sceneRef.current = scene;
       } catch {
-        // Even if WebGL fails to initialize, never trap the preloader
         if (!disposed) setSceneReady(true);
       }
     });
@@ -91,7 +115,7 @@ export function PortalStage() {
       scene?.dispose();
       sceneRef.current = null;
     };
-  }, [clearFallbackTimer, updateMode]);
+  }, [clearFallbackTimer, transitionMode, updatePhase]);
 
   const handlePreloaderExitStart = useCallback(() => {
     setPreloaderExiting(true);
@@ -101,36 +125,44 @@ export function PortalStage() {
     setShowPreloader(false);
   }, []);
 
-  const handleRiftReady = useCallback(() => {
-    if (modeRef.current === "rift") {
-      sceneRef.current?.setPaused(true);
-    }
-  }, []);
-
   const handleEnterClick = useCallback(() => {
     sceneRef.current?.pulseCenterSphere();
   }, []);
 
   const handleExploreClick = useCallback(() => {
-    sceneRef.current?.diveIntoPortal("tokyo-neon");
-  }, []);
+    sceneRef.current?.enterPortal("tokyo-neon", activeTransitionMode);
+  }, [activeTransitionMode]);
 
   const handleReturnToStage = useCallback(() => {
     clearFallbackTimer();
-    updateMode("emerging");
-    sceneRef.current?.setPaused(false);
-    sceneRef.current?.emergeFromPortal(activeWorldId);
-  }, [activeWorldId, clearFallbackTimer, updateMode]);
+    updatePhase("exiting");
+    sceneRef.current?.exitFromPortal(activeWorldId, activeTransitionMode);
+    // React-level safety ceiling on exit
+    fallbackTimerRef.current = window.setTimeout(() => {
+      if (phaseRef.current === "exiting") {
+        updatePhase("idle");
+      }
+    }, 2000);
+  }, [activeTransitionMode, activeWorldId, clearFallbackTimer, updatePhase]);
 
   const handleSelectWorld = useCallback((nextWorldId: string) => {
     setActiveWorldId(nextWorldId);
+    sceneRef.current?.setRiftWorld(nextWorldId);
+  }, []);
+
+  const handlePulseRift = useCallback(() => {
+    sceneRef.current?.pulseRift();
   }, []);
 
   const isStageHudVisible =
-    (!showPreloader || preloaderExiting) && (mode === "stage" || mode === "emerging");
+    (!showPreloader || preloaderExiting) && (phase === "idle" || phase === "exiting");
 
   return (
-    <main className="relative h-screen w-screen overflow-hidden bg-[#020106]">
+    <main
+      data-transition-phase={phase}
+      data-transition-mode={activeTransitionMode}
+      className="relative h-screen w-screen overflow-hidden bg-[#020106]"
+    >
       {/* Immediate Magic-Seal Preloader (z-50) paced by real WebGL loading progress */}
       {showPreloader && (
         <MagicSealPreloader
@@ -141,7 +173,7 @@ export function PortalStage() {
         />
       )}
 
-      {/* Independent Full-Viewport 4-Portal WebGL Layer (mounted in background while preloader runs) */}
+      {/* ONE Unified Full-Viewport WebGL Canvas (4-Portal Stage + Dimensional Rift View in one scene!) */}
       <div
         ref={canvasHostRef}
         className="fixed inset-0 z-0 h-full w-full"
@@ -165,15 +197,15 @@ export function PortalStage() {
         onExploreClick={handleExploreClick}
       />
 
-      {/* Dimensional Rift World View (arrived at cleanly after diving through any of the 4 portals) */}
-      {mode === "rift" && (
-        <RiftWorldView
-          worldId={activeWorldId}
-          onSelectWorld={handleSelectWorld}
-          onReturnToStage={handleReturnToStage}
-          onRiftReady={handleRiftReady}
-        />
-      )}
+      {/* Transparent Dimensional Rift DOM HUD Overlay (renders directly over the live unified canvas!) */}
+      <RiftWorldView
+        phase={phase}
+        worldId={activeWorldId}
+        transitionMode={activeTransitionMode}
+        onSelectWorld={handleSelectWorld}
+        onReturnToStage={handleReturnToStage}
+        onPulseRift={handlePulseRift}
+      />
     </main>
   );
 }
