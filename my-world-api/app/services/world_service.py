@@ -6,6 +6,11 @@ from app.models.world import World
 from app.repositories.fragment_repository import FragmentRepository
 from app.repositories.world_repository import WorldRepository
 from app.schemas.world import WorldCreate, WorldUpdate
+from app.services.media_storage import (
+    MediaStorageError,
+    ensure_world_media_dir,
+    save_world_media_file,
+)
 
 
 class WorldService:
@@ -34,7 +39,9 @@ class WorldService:
             )
         return world
 
-    def list_world_fragments(self, id: int, *, masque: bool | None = None) -> list[Fragment]:
+    def list_world_fragments(
+        self, id: int, *, masque: bool | None = None
+    ) -> list[Fragment]:
         self.get_world(id)
         return self.fragment_repository.list_filtered(world_id=id, masque=masque)
 
@@ -45,11 +52,49 @@ class WorldService:
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Slug déjà existant",
             )
-        return self.repository.create(payload)
+        world = self.repository.create(payload)
+        try:
+            ensure_world_media_dir(world.slug)
+        except MediaStorageError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=str(exc),
+            ) from exc
+        return world
 
     def update_world(self, id: int, payload: WorldUpdate) -> World:
         world = self.get_world(id)
-        return self.repository.update(world, payload)
+        if payload.slug is not None and payload.slug != world.slug:
+            existing = self.repository.get_by_slug(payload.slug)
+            if existing and existing.id != id:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Slug déjà existant",
+                )
+        slug_changed = payload.slug is not None and payload.slug != world.slug
+        updated = self.repository.update(world, payload)
+        if slug_changed:
+            try:
+                ensure_world_media_dir(updated.slug)
+            except MediaStorageError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail=str(exc),
+                ) from exc
+        return updated
+
+    def upload_world_media(
+        self, id: int, filename: str | None, data: bytes
+    ) -> World:
+        world = self.get_world(id)
+        try:
+            public_url = save_world_media_file(world.slug, filename, data)
+        except MediaStorageError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+        return self.repository.update(world, WorldUpdate(media_url=public_url))
 
     def delete_world(self, id: int) -> None:
         world = self.get_world(id)

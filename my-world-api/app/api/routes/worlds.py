@@ -1,7 +1,9 @@
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, status
 from sqlalchemy.orm import Session
 
+from app.api.deps import get_current_admin
 from app.core.database import get_db
+from app.models.user import User
 from app.schemas.fragment import FragmentOut
 from app.schemas.world import WorldCreate, WorldOut, WorldUpdate
 from app.services.world_service import WorldService
@@ -44,6 +46,7 @@ def list_world_fragments(
 def create_world(
     payload: WorldCreate,
     service: WorldService = Depends(get_world_service),
+    _admin: User = Depends(get_current_admin),
 ):
     return service.create_world(payload)
 
@@ -53,14 +56,27 @@ def update_world(
     id: int,
     payload: WorldUpdate,
     service: WorldService = Depends(get_world_service),
+    _admin: User = Depends(get_current_admin),
 ):
     return service.update_world(id, payload)
+
+
+@router.post("/{id}/upload", response_model=WorldOut)
+async def upload_world_media(
+    id: int,
+    file: UploadFile = File(...),
+    service: WorldService = Depends(get_world_service),
+    _admin: User = Depends(get_current_admin),
+):
+    data = await file.read()
+    return service.upload_world_media(id, file.filename, data)
 
 
 @router.delete("/{id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_world(
     id: int,
     service: WorldService = Depends(get_world_service),
+    _admin: User = Depends(get_current_admin),
 ) -> Response:
     service.delete_world(id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
