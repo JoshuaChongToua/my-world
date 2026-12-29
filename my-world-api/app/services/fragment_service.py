@@ -9,6 +9,8 @@ from app.repositories.world_repository import WorldRepository
 from app.schemas.fragment import FragmentCreate, FragmentUpdate
 from app.services.media_storage import (
     MediaStorageError,
+    delete_fragment_media_dir,
+    delete_media_file_by_url,
     ensure_fragment_media_dir,
     save_fragment_media_file,
     validate_safe_slug,
@@ -78,6 +80,7 @@ class FragmentService:
 
     def update_fragment(self, item_id: int, payload: FragmentUpdate) -> Fragment:
         item = self.get_fragment(item_id)
+        old_media_url = item.media_url
         target_world = item.world
         if payload.world_id is not None and payload.world_id != item.world_id:
             target_world = self.world_repository.get_by_id(payload.world_id)
@@ -92,6 +95,9 @@ class FragmentService:
             or (payload.world_id is not None and payload.world_id != item.world_id)
         )
         updated = self.repository.update(item, payload)
+
+        if old_media_url and updated.media_url != old_media_url:
+            delete_media_file_by_url(old_media_url)
 
         if path_changed and target_world is not None:
             try:
@@ -108,6 +114,7 @@ class FragmentService:
         self, item_id: int, filename: str | None, data: bytes
     ) -> Fragment:
         item = self.get_fragment(item_id)
+        old_media_url = item.media_url
         world = item.world or self.world_repository.get_by_id(item.world_id)
         if not world:
             raise HTTPException(
@@ -121,8 +128,34 @@ class FragmentService:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=str(exc),
             ) from exc
-        return self.repository.update(item, FragmentUpdate(media_url=public_url))
+
+        try:
+            updated = self.repository.update(item, FragmentUpdate(media_url=public_url))
+        except Exception:
+            delete_media_file_by_url(public_url)
+            raise
+
+        if old_media_url and old_media_url != public_url:
+            delete_media_file_by_url(old_media_url)
+        return updated
+
+    def delete_fragment_media(self, item_id: int) -> Fragment:
+        item = self.get_fragment(item_id)
+        old_media_url = item.media_url
+        updated = self.repository.update(item, FragmentUpdate(media_url=None))
+        if old_media_url:
+            delete_media_file_by_url(old_media_url)
+        return updated
 
     def delete_fragment(self, item_id: int) -> None:
         item = self.get_fragment(item_id)
+        world_slug = item.world.slug if item.world else None
+        fragment_slug = item.slug
+        old_media_url = item.media_url
+
         self.repository.delete(item)
+
+        if world_slug:
+            delete_fragment_media_dir(world_slug, fragment_slug)
+        if old_media_url:
+            delete_media_file_by_url(old_media_url)

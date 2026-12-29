@@ -58,6 +58,15 @@ async def upload_fragment_media(
     return service.upload_fragment_media(id, file.filename, data)
 
 
+@router.delete("/{id}/media", response_model=FragmentOut)
+def delete_fragment_media(
+    id: int,
+    service: FragmentService = Depends(get_fragment_service),
+    _admin: User = Depends(get_current_admin),
+):
+    return service.delete_fragment_media(id)
+
+
 @router.delete("/{id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_fragment(
     id: int,

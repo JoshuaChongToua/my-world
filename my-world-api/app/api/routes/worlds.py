@@ -72,6 +72,15 @@ async def upload_world_media(
     return service.upload_world_media(id, file.filename, data)
 
 
+@router.delete("/{id}/media", response_model=WorldOut)
+def delete_world_media(
+    id: int,
+    service: WorldService = Depends(get_world_service),
+    _admin: User = Depends(get_current_admin),
+):
+    return service.delete_world_media(id)
+
+
 @router.delete("/{id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_world(
     id: int,
