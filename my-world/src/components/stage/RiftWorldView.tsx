@@ -198,7 +198,7 @@ export function RiftWorldView({
   const handleEnterWorld = () => {
     onPulseRift();
     setEnteringFeedback(true);
-    onEnterMuseum();
+    onEnterMuseum(selectedFragment?.slug);
   };
 
   if (!activeWorld) {
@@ -341,7 +341,11 @@ export function RiftWorldView({
             className="group flex items-center gap-2 font-serif text-[19px] italic tracking-[0.02em] text-white/92 transition-all duration-300 hover:text-white focus:outline-none sm:text-[23px] cursor-pointer"
           >
             <span className="transition-transform duration-300 group-hover:translate-x-0.5">
-              {enteringFeedback ? "Entrée dans le musée…" : "Entrer dans le musée"}
+              {enteringFeedback
+                ? "Entrée dans le musée…"
+                : selectedFragment
+                  ? `Entrer · ${selectedFragment.name}`
+                  : "Entrer dans le musée"}
             </span>
             <span className="text-[16px] not-italic text-white/80 transition-transform duration-300 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 sm:text-[18px]">
               ↗
@@ -420,7 +424,6 @@ export function RiftWorldView({
                   key={frag.id}
                   type="button"
                   onClick={() => {
-                    onPulseRift();
                     onSelectFragment(isSelected ? null : frag.id);
                   }}
                   className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-left transition-all duration-200 cursor-pointer backdrop-blur-md ${

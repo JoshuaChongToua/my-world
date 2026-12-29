@@ -8,6 +8,7 @@ import {
   ApiWorld,
   createWorld,
   deleteWorld,
+  deleteWorldMedia,
   fetchWorlds,
   updateWorld,
   uploadWorldMedia,
@@ -16,6 +17,7 @@ import {
   ApiFragment,
   createFragment,
   deleteFragment,
+  deleteFragmentMedia,
   updateFragment,
   uploadFragmentMedia,
 } from "@/lib/api/fragments";
@@ -236,6 +238,22 @@ export function AdminDashboard({
     }
   };
 
+  const handleDeleteWorldMedia = async (world: ApiWorld) => {
+    if (!world.media_url) return;
+    if (!window.confirm(`Retirer et supprimer le fichier du world « ${world.title} » ?`)) {
+      return;
+    }
+    setGlobalError(null);
+    setStatusBanner(null);
+    try {
+      await deleteWorldMedia(world.id);
+      setStatusBanner(`Fichier du world « ${world.title} » supprimé.`);
+      await loadWorlds();
+    } catch (err: unknown) {
+      handleApiFailure(err, setGlobalError);
+    }
+  };
+
   const handleToggleWorldMasque = async (world: ApiWorld) => {
     setGlobalError(null);
     setStatusBanner(null);
@@ -392,6 +410,22 @@ export function AdminDashboard({
       handleApiFailure(err, setGlobalError);
     } finally {
       setUploadingKey(null);
+    }
+  };
+
+  const handleDeleteFragmentMedia = async (frag: ApiFragment) => {
+    if (!frag.media_url) return;
+    if (!window.confirm(`Retirer et supprimer le fichier du fragment « ${frag.name} » ?`)) {
+      return;
+    }
+    setGlobalError(null);
+    setStatusBanner(null);
+    try {
+      await deleteFragmentMedia(frag.id);
+      setStatusBanner(`Fichier du fragment « ${frag.name} » supprimé.`);
+      await loadWorlds();
+    } catch (err: unknown) {
+      handleApiFailure(err, setGlobalError);
     }
   };
 
@@ -890,7 +924,7 @@ export function AdminDashboard({
                         Éditer
                       </button>
                       <label className="rounded-lg border border-cyan-300/30 bg-cyan-500/10 px-2.5 py-1 font-[var(--font-space)] text-[10px] uppercase tracking-[0.14em] text-cyan-200 hover:border-cyan-200/60 hover:text-white cursor-pointer">
-                        {isUploading ? "Envoi…" : "Envoyer fichier"}
+                        {isUploading ? "Envoi…" : world.media_url ? "Remplacer fichier" : "Envoyer fichier"}
                         <input
                           type="file"
                           accept={ACCEPT_MEDIA}
@@ -899,6 +933,15 @@ export function AdminDashboard({
                           className="hidden"
                         />
                       </label>
+                      {world.media_url && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteWorldMedia(world)}
+                          className="rounded-lg border border-amber-300/25 px-2.5 py-1 font-[var(--font-space)] text-[10px] uppercase tracking-[0.14em] text-amber-200/85 hover:border-amber-300/55 hover:text-amber-100 cursor-pointer"
+                        >
+                          Retirer fichier
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleToggleWorldMasque(world)}
@@ -1058,7 +1101,7 @@ export function AdminDashboard({
                         Éditer
                       </button>
                       <label className="rounded-lg border border-fuchsia-300/35 bg-fuchsia-500/10 px-2.5 py-1 font-[var(--font-space)] text-[10px] uppercase tracking-[0.14em] text-fuchsia-200 hover:border-fuchsia-200/60 hover:text-white cursor-pointer">
-                        {isUploading ? "Envoi…" : "Envoyer fichier"}
+                        {isUploading ? "Envoi…" : frag.media_url ? "Remplacer fichier" : "Envoyer fichier"}
                         <input
                           type="file"
                           accept={ACCEPT_MEDIA}
@@ -1067,6 +1110,15 @@ export function AdminDashboard({
                           className="hidden"
                         />
                       </label>
+                      {frag.media_url && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteFragmentMedia(frag)}
+                          className="rounded-lg border border-amber-300/25 px-2.5 py-1 font-[var(--font-space)] text-[10px] uppercase tracking-[0.14em] text-amber-200/85 hover:border-amber-300/55 hover:text-amber-100 cursor-pointer"
+                        >
+                          Retirer fichier
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleToggleFragmentMasque(frag)}

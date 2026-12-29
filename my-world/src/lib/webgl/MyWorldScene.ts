@@ -24,7 +24,10 @@ import {
 } from "./shaders/riftPortal";
 
 // Asymmetric floating same-world fragment placements around the central dimensional rift:
-// Dynamically supports 0..N backend fragments per world
+// Carefully positioned to avoid overlapping HUD zones:
+// - Upper-left title callout (left: 17%, top: 14%)
+// - Lower-right "Entrer dans le musée" CTA & callout line (left: 71.5%, top: 74.5%)
+// - Bottom-left fragment pills & subtitle
 const FRAGMENT_SLOT_SPECS: {
   pos: [number, number, number];
   size: [number, number];
@@ -33,44 +36,50 @@ const FRAGMENT_SLOT_SPECS: {
   seed: number;
 }[] = [
   {
-    pos: [-4.15, 0.28, -1.6],
-    size: [3.75, 2.38],
-    parallax: [0.32, 0.22],
+    // Mid-left (clearly below upper-left title, above bottom-left pills)
+    pos: [-4.45, 0.32, -1.55],
+    size: [3.25, 2.08],
+    parallax: [0.30, 0.20],
     damping: 0.055,
     seed: 1.4,
   },
   {
-    pos: [4.25, 0.22, -1.35],
-    size: [4.45, 2.82],
-    parallax: [0.40, 0.26],
-    damping: 0.062,
+    // Upper-right (clean open sky well above lower-right CTA)
+    pos: [4.35, 1.55, -1.45],
+    size: [3.45, 2.20],
+    parallax: [0.34, 0.22],
+    damping: 0.060,
     seed: 5.2,
   },
   {
-    pos: [-3.75, -1.95, -2.0],
-    size: [3.25, 2.08],
-    parallax: [0.24, 0.18],
-    damping: 0.044,
+    // Mid-right (kept safely above the lower-right "Entrer dans le musée" callout)
+    pos: [4.75, -0.10, -1.70],
+    size: [3.15, 2.02],
+    parallax: [0.28, 0.18],
+    damping: 0.050,
     seed: 3.1,
   },
   {
-    pos: [3.85, -1.92, -1.9],
-    size: [3.20, 2.04],
-    parallax: [0.28, 0.20],
-    damping: 0.050,
+    // Lower-mid-left (above bottom-left pills & subtitle)
+    pos: [-4.35, -1.12, -1.88],
+    size: [2.95, 1.90],
+    parallax: [0.24, 0.16],
+    damping: 0.046,
     seed: 7.6,
   },
   {
-    pos: [-3.85, 2.15, -2.15],
-    size: [3.05, 1.96],
-    parallax: [0.22, 0.16],
+    // Far-upper-left (outside the title callout)
+    pos: [-5.15, 1.85, -2.05],
+    size: [2.85, 1.82],
+    parallax: [0.22, 0.15],
     damping: 0.048,
     seed: 9.3,
   },
   {
-    pos: [3.95, 2.10, -2.10],
-    size: [3.10, 1.98],
-    parallax: [0.25, 0.18],
+    // High-right outer
+    pos: [2.95, 2.38, -2.15],
+    size: [2.75, 1.76],
+    parallax: [0.22, 0.15],
     damping: 0.052,
     seed: 11.1,
   },
@@ -87,6 +96,7 @@ export interface SceneCallbacks {
   onPortalHoverChange?: (portalId: string | null) => void;
   onFragmentHoverChange?: (fragmentId: number | null) => void;
   onFragmentClick?: (fragmentId: number) => void;
+  onRiftPortalClick?: () => void;
   onEnterStart?: (portalId: string, mode: PortalTransitionMode, originNorm: [number, number]) => void;
   onEnterComplete?: (portalId: string, mode: PortalTransitionMode, originNorm: [number, number]) => void;
   onExitComplete?: () => void;
@@ -122,6 +132,8 @@ export class MyWorldScene {
   private transitionVortex: ReturnType<typeof createTransitionVortex>;
   private portals: PortalInstance[] = [];
   private portalTextures = new Map<string, THREE.Texture>();
+  private fragmentTextures = new Map<string, THREE.Texture>();
+  private mediaTextureLoader = new THREE.TextureLoader();
   private hitMeshes: THREE.Object3D[] = [];
 
   // Unified In-Scene Dimensional Rift Layers (same WebGL context & shared GPU textures!)
@@ -163,6 +175,8 @@ export class MyWorldScene {
 
   private hoveredPortalId: string | null = null;
   private hoveredFragmentId: number | null = null;
+  private hoveredRiftCenter = false;
+  private previewedFragmentId: number | null = null;
   private sceneReveal = { value: 0 };
   private headYaw = 0;
   private headPitch = 0;
@@ -386,6 +400,18 @@ export class MyWorldScene {
     }
   }
 
+  private getOrLoadFragmentTexture(imageUrl: string): THREE.Texture {
+    const cached = this.fragmentTextures.get(imageUrl);
+    if (cached) return cached;
+    const tex = this.mediaTextureLoader.load(imageUrl);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.anisotropy = 4;
+    this.fragmentTextures.set(imageUrl, tex);
+    return tex;
+  }
+
   private rebuildFragmentSlots(
     world: WorldItem,
     tex: THREE.Texture,
@@ -399,14 +425,22 @@ export class MyWorldScene {
       const overflowLayer = Math.floor(idx / FRAGMENT_SLOT_SPECS.length);
       const pos: [number, number, number] = [
         baseSpec.pos[0],
-        baseSpec.pos[1] + overflowLayer * 0.45,
+        baseSpec.pos[1] + overflowLayer * 0.35,
         baseSpec.pos[2] - overflowLayer * 0.55,
       ];
 
+      const hasOwnImage = Boolean(frag.imageUrl);
+      const slotTex = hasOwnImage
+        ? this.getOrLoadFragmentTexture(frag.imageUrl!)
+        : tex;
+      const slotUvRect: [number, number, number, number] = hasOwnImage
+        ? [0.02, 0.02, 0.98, 0.98]
+        : frag.uvRect;
+
       const slot = createWorldFragmentSlot(
         idx,
-        tex,
-        frag.uvRect,
+        slotTex,
+        slotUvRect,
         pos,
         baseSpec.size,
         baseSpec.parallax,
@@ -494,6 +528,8 @@ export class MyWorldScene {
     if (!world) return;
     const tex = this.portalTextures.get(world.id) ?? this.fallbackTexture;
     this.currentRiftWorldId = world.id;
+    this.previewedFragmentId = null;
+    this.hoveredRiftCenter = false;
     this.riftPortal.uniforms.uPrevTexture.value = tex;
     this.riftPortal.uniforms.uTexture.value = tex;
     this.riftPortal.uniforms.uMorph.value = 1;
@@ -512,6 +548,7 @@ export class MyWorldScene {
     const prevTex = this.portalTextures.get(this.currentRiftWorldId) ?? nextTex;
     this.currentRiftWorldId = nextWorld.id;
     this.activePortalId = nextWorld.id;
+    this.previewedFragmentId = null;
 
     this.riftPortal.uniforms.uPrevTexture.value = prevTex;
     this.riftPortal.uniforms.uTexture.value = nextTex;
@@ -563,6 +600,38 @@ export class MyWorldScene {
         );
       });
     }
+  }
+
+  /**
+   * Crossfades the central Rift Portal interior to display a clicked Fragment's artwork
+   * (or restores the active World's cover image when `fragment` is null).
+   */
+  public setRiftPreviewFragment(fragment: WorldFragmentSpec | null) {
+    if (this.disposed) return;
+    const nextFragId = fragment?.id ?? null;
+    if (nextFragId === this.previewedFragmentId) return;
+    this.previewedFragmentId = nextFragId;
+
+    const activeWorld = findWorldById(this.worlds, this.currentRiftWorldId);
+    const worldTex =
+      (activeWorld && this.portalTextures.get(activeWorld.id)) || this.fallbackTexture;
+    const targetTex = fragment?.imageUrl
+      ? this.getOrLoadFragmentTexture(fragment.imageUrl)
+      : worldTex;
+
+    const currentTex = this.riftPortal.uniforms.uTexture.value;
+    if (currentTex === targetTex) {
+      return;
+    }
+
+    this.riftPortal.uniforms.uPrevTexture.value = currentTex;
+    this.riftPortal.uniforms.uTexture.value = targetTex;
+    gsap.killTweensOf(this.riftPortal.uniforms.uMorph);
+    gsap.fromTo(
+      this.riftPortal.uniforms.uMorph,
+      { value: 0 },
+      { value: 1, duration: 0.4, ease: "power2.out" }
+    );
   }
 
   public pulseRift() {
@@ -1248,20 +1317,24 @@ export class MyWorldScene {
 
     this.camera.aspect = aspect;
 
+    // Pull camera slightly back when many worlds form wide curved amphitheater wings
+    const crowdZBoost =
+      this.worlds.length > 8 ? 1.25 : this.worlds.length > 4 ? 0.72 : 0;
+
     if (aspect < 0.92) {
-      this.baseCameraZ = 11.8;
+      this.baseCameraZ = 11.8 + crowdZBoost;
       this.layoutScaleX = Math.max(0.48, aspect * 0.66);
       this.layoutScaleY = 1.24;
       this.portalScaleMult = 0.60;
     } else if (aspect < 1.52) {
       const t = (aspect - 0.92) / (1.52 - 0.92);
-      this.baseCameraZ = THREE.MathUtils.lerp(10.1, 8.1, t);
+      this.baseCameraZ = THREE.MathUtils.lerp(10.1, 8.1, t) + crowdZBoost;
       this.layoutScaleX = THREE.MathUtils.lerp(0.70, 0.94, t);
       this.layoutScaleY = THREE.MathUtils.lerp(1.06, 1.0, t);
       this.portalScaleMult = THREE.MathUtils.lerp(0.72, 0.95, t);
     } else {
-      this.baseCameraZ = 7.75;
-      this.layoutScaleX = Math.min(1.06, aspect / 1.72);
+      this.baseCameraZ = 7.75 + crowdZBoost;
+      this.layoutScaleX = Math.min(1.08, aspect / 1.68);
       this.layoutScaleY = 1.0;
       this.portalScaleMult = 1.0;
     }
@@ -1313,6 +1386,7 @@ export class MyWorldScene {
       // Smooth cursor tracking & subtle border enlargement along the Rift periphery
       this.raycaster.setFromCamera(this.rawPointer, this.camera);
       const hit = new THREE.Vector3();
+      let insideRiftPortal = false;
       if (this.raycaster.ray.intersectPlane(this.riftPlane, hit)) {
         const lx = ((hit.x - this.riftPortal.mesh.position.x) / 5.9) * 2.08;
         const ly = ((hit.y - this.riftPortal.mesh.position.y) / 5.5) * 1.94;
@@ -1323,6 +1397,7 @@ export class MyWorldScene {
         );
 
         const ellipseRadius = Math.hypot(lx / 0.34, ly / 0.62);
+        insideRiftPortal = ellipseRadius <= 1.04;
         const distFromRim = Math.abs(ellipseRadius - 1.0);
         const rimProx = THREE.MathUtils.smoothstep(1.15 - distFromRim, 0.0, 1.0);
         const insideBoost = ellipseRadius < 1.0 ? 0.55 : 0.0;
@@ -1330,9 +1405,13 @@ export class MyWorldScene {
       }
 
       const hoveredFrag = this.pickFragmentAtPointer(this.rawPointer);
-      if (hoveredFrag !== this.hoveredFragmentId) {
+      const overRift = hoveredFrag === null && insideRiftPortal;
+
+      if (hoveredFrag !== this.hoveredFragmentId || overRift !== this.hoveredRiftCenter) {
         this.hoveredFragmentId = hoveredFrag;
-        this.renderer.domElement.style.cursor = hoveredFrag !== null ? "pointer" : "default";
+        this.hoveredRiftCenter = overRift;
+        this.renderer.domElement.style.cursor =
+          hoveredFrag !== null || overRift ? "pointer" : "default";
         this.callbacks.onFragmentHoverChange?.(hoveredFrag);
       }
       return;
@@ -1385,10 +1464,23 @@ export class MyWorldScene {
     const ny = -(((e.clientY - rect.top) / rect.height) * 2 - 1);
 
     if (this.phase === "rift") {
-      const clickedFrag = this.pickFragmentAtPointer(new THREE.Vector2(nx, ny));
+      const pointer = new THREE.Vector2(nx, ny);
+      const clickedFrag = this.pickFragmentAtPointer(pointer);
       if (clickedFrag !== null) {
-        this.pulseRift();
         this.callbacks.onFragmentClick?.(clickedFrag);
+        return;
+      }
+
+      // Clicking inside the central Rift Portal enters the 3D museum!
+      this.raycaster.setFromCamera(pointer, this.camera);
+      const hit = new THREE.Vector3();
+      if (this.raycaster.ray.intersectPlane(this.riftPlane, hit)) {
+        const lx = ((hit.x - this.riftPortal.mesh.position.x) / 5.9) * 2.08;
+        const ly = ((hit.y - this.riftPortal.mesh.position.y) / 5.5) * 1.94;
+        const ellipseRadius = Math.hypot(lx / 0.34, ly / 0.62);
+        if (ellipseRadius <= 1.05) {
+          this.callbacks.onRiftPortalClick?.();
+        }
       }
       return;
     }
@@ -1734,6 +1826,8 @@ export class MyWorldScene {
     this.clearFragmentSlots();
     this.humanoid.dispose();
     this.portals.forEach((p) => p.dispose());
+    this.fragmentTextures.forEach((t) => t.dispose());
+    this.fragmentTextures.clear();
     this.fallbackTexture.dispose();
     this.composer.dispose();
     this.renderer.dispose();

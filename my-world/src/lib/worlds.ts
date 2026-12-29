@@ -1,5 +1,8 @@
 import type { ApiFragment } from "./api/fragments";
 import type { ApiWorld } from "./api/worlds";
+import { resolveFragmentMedia } from "./media/resolveFragmentMedia";
+
+const IMAGE_EXT_REGEX = /\.(?:jpe?g|png|webp|gif|avif)(?:\?.*)?$/i;
 
 export interface WorldFragmentSpec {
   id: number;
@@ -8,8 +11,9 @@ export interface WorldFragmentSpec {
   description: string;
   masque: boolean;
   label: string;
+  imageUrl: string | null;
   // Cropped [uMin, vMin, uMax, vMax] window from the active world's artwork
-  // so each floating nebula cloud echoes details of THAT exact world
+  // when the fragment has no dedicated image yet
   uvRect: [number, number, number, number];
   tint: [number, number, number];
 }
@@ -206,16 +210,14 @@ const FOUR_PORTAL_SLOTS: PortalLayoutSlot[] = [
 ];
 
 function computePortalLayout(index: number, total: number): PortalLayoutSlot {
-  if (total === 4) {
-    return FOUR_PORTAL_SLOTS[index];
-  }
+  const preset = FOUR_PORTAL_SLOTS[index % FOUR_PORTAL_SLOTS.length];
 
   if (total === 1) {
     return {
-      ...FOUR_PORTAL_SLOTS[0],
-      basePosition: [-3.46, 0.18, 0.06],
-      baseRotation: [0.015, 0.24, -0.012],
-      scale: 1.08,
+      ...preset,
+      basePosition: [-3.55, 0.14, 0.12],
+      baseRotation: [0.02, 0.34, -0.02],
+      scale: 1.05,
     };
   }
 
@@ -223,48 +225,77 @@ function computePortalLayout(index: number, total: number): PortalLayoutSlot {
     const isLeft = index === 0;
     return {
       ...FOUR_PORTAL_SLOTS[isLeft ? 0 : 2],
-      basePosition: [isLeft ? -3.52 : 3.52, 0.18, -0.08],
-      baseRotation: [0.015, isLeft ? 0.26 : -0.26, isLeft ? -0.014 : 0.014],
-      scale: 1.07,
+      basePosition: [isLeft ? -3.65 : 3.65, 0.14, 0.08],
+      baseRotation: [0.02, isLeft ? 0.36 : -0.36, isLeft ? -0.02 : 0.02],
+      scale: 1.04,
     };
   }
 
-  if (total === 3) {
-    if (index === 0) return FOUR_PORTAL_SLOTS[0];
-    if (index === 1) return FOUR_PORTAL_SLOTS[1];
-    return {
-      ...FOUR_PORTAL_SLOTS[2],
-      basePosition: [3.52, 0.16, -0.10],
-      baseRotation: [0.015, -0.26, 0.014],
-      scale: 1.07,
-    };
-  }
-
-  // 5+ worlds: distribute cleanly in left & right flanking columns around the central humanoid
+  // Split worlds harmoniously into curved left & right amphitheater wings around the central sphere
   const leftCount = Math.ceil(total / 2);
   const isLeft = index < leftCount;
   const colIndex = isLeft ? index : index - leftCount;
   const colCount = isLeft ? leftCount : total - leftCount;
-  const t = colCount > 1 ? colIndex / (colCount - 1) : 0.5;
-  const y = 1.72 - t * 3.36;
-  const xMag = 3.54 - Math.abs(t - 0.5) * 0.36;
+
+  // Normalized vertical coordinate u in [-1 (top) .. +1 (bottom)]
+  const u = colCount > 1 ? (colIndex / (colCount - 1)) * 2 - 1 : 0;
+
+  // Smooth C-shaped arc: middle rows bow outward & forward; top/bottom tuck gently inward around the sphere
+  const arcCurve = Math.cos(u * Math.PI * 0.46);
+
+  let yHalfSpan: number;
+  let xInner: number;
+  let xOuter: number;
+  let scale: number;
+
+  if (colCount === 2) {
+    yHalfSpan = 1.38;
+    xInner = 3.42;
+    xOuter = 3.74;
+    scale = 1.0;
+  } else if (colCount === 3) {
+    yHalfSpan = 1.88;
+    xInner = 3.32;
+    xOuter = 4.52;
+    scale = 0.79;
+  } else if (colCount === 4) {
+    yHalfSpan = 2.06;
+    xInner = 3.30;
+    xOuter = 4.56;
+    scale = 0.67;
+  } else {
+    yHalfSpan = 2.26;
+    xInner = 3.34;
+    xOuter = 4.72;
+    const stepY = (yHalfSpan * 2) / Math.max(1, colCount - 1);
+    // Guarantee clean vertical breathing space (~24% gap) regardless of world count
+    scale = Math.max(0.42, Math.min(0.64, (stepY * 0.74) / 1.66));
+  }
+
+  const y = colCount === 1 ? 0.12 : -u * yHalfSpan;
+  const xMag = xInner + (xOuter - xInner) * arcCurve;
   const x = isLeft ? -xMag : xMag;
-  const z = -0.28 + t * 0.56;
-  const scale = Math.max(0.68, 1.04 - Math.max(0, colCount - 2) * 0.16);
-  const preset = FOUR_PORTAL_SLOTS[index % FOUR_PORTAL_SLOTS.length];
+
+  // Concave 3D depth: equatorial wings curve forward toward the viewer, poles recede gently behind
+  const z = -0.52 + arcCurve * 0.92;
+
+  // Strong inward amphitheater yaw + gentle vertical pitch + radial arc roll matching the cosmic halo
+  const yawMag = 0.30 + arcCurve * 0.14;
+  const rotY = isLeft ? yawMag : -yawMag;
+  const rotX = -u * (colCount >= 3 ? 0.105 : 0.065);
+  const rotZ = isLeft ? u * (colCount >= 3 ? 0.085 : 0.04) : -u * (colCount >= 3 ? 0.085 : 0.04);
+
+  // Reduce float amplitude slightly when crowded so neighbors never clip during idle hover
+  const crowdDamp = colCount >= 4 ? 0.65 : colCount === 3 ? 0.8 : 1.0;
 
   return {
     basePosition: [x, y, z],
-    baseRotation: [
-      (0.5 - t) * 0.10,
-      isLeft ? 0.25 : -0.25,
-      isLeft ? (t - 0.5) * 0.04 : (0.5 - t) * 0.04,
-    ],
+    baseRotation: [rotX, rotY, rotZ],
     scale,
-    parallaxAmp: preset.parallaxAmp,
-    tiltAmp: preset.tiltAmp,
+    parallaxAmp: [preset.parallaxAmp[0] * crowdDamp, preset.parallaxAmp[1] * crowdDamp],
+    tiltAmp: [preset.tiltAmp[0] * 0.85, preset.tiltAmp[1] * 0.85],
     damping: preset.damping,
-    floatAmp: preset.floatAmp * 0.85,
+    floatAmp: preset.floatAmp * crowdDamp,
     floatSpeed: preset.floatSpeed,
     floatPhase: (index * 1.37) % (Math.PI * 2),
   };
@@ -301,6 +332,15 @@ export function mapApiFragmentsToSpecs(
   return visibleFragments.map((frag, fragIndex) => {
     const uvRect = theme.fragmentRects[fragIndex % theme.fragmentRects.length];
     const tint = theme.fragmentTints[fragIndex % theme.fragmentTints.length];
+    const resolved = resolveFragmentMedia({
+      slug: frag.slug,
+      world_id: frag.world_id,
+      media_url: frag.media_url,
+    });
+    const imageUrl =
+      resolved.kind === "image" && IMAGE_EXT_REGEX.test(resolved.src)
+        ? resolved.src
+        : null;
 
     return {
       id: frag.id,
@@ -309,13 +349,12 @@ export function mapApiFragmentsToSpecs(
       description: frag.description?.trim() ?? "",
       masque: Boolean(frag.masque),
       label: frag.name,
+      imageUrl,
       uvRect,
       tint,
     };
   });
 }
-
-const IMAGE_EXT_REGEX = /\.(?:jpe?g|png|webp|gif|avif)(?:\?.*)?$/i;
 
 export function mapApiWorldsToWorldItems(apiWorlds: ApiWorld[]): WorldItem[] {
   const visibleWorlds = apiWorlds.filter((world) => !Boolean(world.masque));

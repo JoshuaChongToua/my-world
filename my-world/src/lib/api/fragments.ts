@@ -101,6 +101,10 @@ export function uploadFragmentMedia(
   });
 }
 
+export function deleteFragmentMedia(id: number): Promise<ApiFragment> {
+  return apiFetch<ApiFragment>(`/fragments/${id}/media`, { method: "DELETE" });
+}
+
 export function deleteFragment(id: number): Promise<void> {
   return apiFetch<void>(`/fragments/${id}`, { method: "DELETE" });
 }

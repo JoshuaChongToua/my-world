@@ -5,14 +5,33 @@ import type { WorldItem } from "../../worlds";
 export type PortalConfig = WorldItem;
 
 const portalVertexShader = /* glsl */ `
+uniform float uImplodeProgress;
+uniform float uCurveStrength;
+
 varying vec2 vUv;
 varying vec3 vNormalDir;
 varying vec3 vViewDir;
 
 void main() {
   vUv = uv;
-  vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-  vNormalDir = normalize(normalMatrix * normal);
+
+  // Subtle concave holographic glass curvature so frames feel sculpted in 3D space (not flat planes)
+  // Smoothly flattens to 0 during flash-rift implosion into the electric vertical slit
+  float curveAmt = uCurveStrength * (1.0 - smoothstep(0.0, 0.72, uImplodeProgress));
+  vec3 pos = position;
+  float nx = pos.x / 1.56;
+  float ny = pos.y / 1.0;
+  pos.z += (nx * nx * 0.24 + ny * ny * 0.05) * curveAmt;
+
+  // Analytical curved normal for crisp Fresnel specular sweep across the bent glass
+  vec3 bentNormal = normalize(vec3(
+    -(2.0 * nx * 0.24 / 1.56) * curveAmt,
+    -(2.0 * ny * 0.05 / 1.0) * curveAmt,
+    1.0
+  ));
+
+  vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
+  vNormalDir = normalize(normalMatrix * bentNormal);
   vViewDir = normalize(-mvPos.xyz);
   gl_Position = projectionMatrix * mvPos;
 }
@@ -200,6 +219,7 @@ export interface PortalInstance {
     uHover: { value: number };
     uImplodeProgress: { value: number };
     uDissolveProgress: { value: number };
+    uCurveStrength: { value: number };
     uReveal: { value: number };
     uRiftSeed: { value: number };
     uLocalPointer: { value: THREE.Vector2 };
@@ -230,13 +250,14 @@ export function createPortalInstance(
   texture.magFilter = THREE.LinearFilter;
   texture.anisotropy = 4;
 
-  const geometry = new THREE.PlaneGeometry(3.12, 2.0, 1, 1);
+  const geometry = new THREE.PlaneGeometry(3.12, 2.0, 24, 14);
   const uniforms = {
     uTexture: { value: texture },
     uTime: { value: 0 },
     uHover: { value: 0 },
     uImplodeProgress: { value: 0 },
     uDissolveProgress: { value: 0 },
+    uCurveStrength: { value: 1.0 },
     uReveal: { value: 0 },
     uRiftSeed: { value: config.riftSeed },
     uLocalPointer: { value: new THREE.Vector2(0.5, 0.5) },

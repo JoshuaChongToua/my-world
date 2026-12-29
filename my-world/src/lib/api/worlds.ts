@@ -87,6 +87,10 @@ export function uploadWorldMedia(id: number, file: File): Promise<ApiWorld> {
   });
 }
 
+export function deleteWorldMedia(id: number): Promise<ApiWorld> {
+  return apiFetch<ApiWorld>(`/worlds/${id}/media`, { method: "DELETE" });
+}
+
 export function deleteWorld(id: number): Promise<void> {
   return apiFetch<void>(`/worlds/${id}`, { method: "DELETE" });
 }

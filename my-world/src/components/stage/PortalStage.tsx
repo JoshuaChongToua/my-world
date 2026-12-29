@@ -47,6 +47,8 @@ export function PortalStage({ transitionMode }: PortalStageProps) {
   const [hoveredWorldId, setHoveredWorldId] = useState<string | null>(null);
   const [hoveredFragmentId, setHoveredFragmentId] = useState<number | null>(null);
   const [selectedFragmentId, setSelectedFragmentId] = useState<number | null>(null);
+  const selectedFragmentRef = useRef<WorldFragmentSpec | null>(null);
+  const enterMuseumRef = useRef<(fragmentSlug?: string) => void>(() => {});
   const [activeTransitionMode, setActiveTransitionMode] =
     useState<PortalTransitionMode>(transitionMode ?? DEFAULT_TRANSITION_MODE);
 
@@ -60,6 +62,19 @@ export function PortalStage({ transitionMode }: PortalStageProps) {
     () => (hoveredWorldId ? worlds.find((w) => w.id === hoveredWorldId) ?? null : null),
     [worlds, hoveredWorldId]
   );
+
+  const selectedFragment = useMemo(() => {
+    if (selectedFragmentId === null) return null;
+    const currentWorld = worlds.find((w) => w.id === activeWorldId) ?? worlds[0];
+    return currentWorld?.fragments.find((f) => f.id === selectedFragmentId) ?? null;
+  }, [worlds, activeWorldId, selectedFragmentId]);
+
+  useEffect(() => {
+    selectedFragmentRef.current = selectedFragment;
+    if (phase === "rift") {
+      sceneRef.current?.setRiftPreviewFragment(selectedFragment);
+    }
+  }, [selectedFragment, phase]);
 
   const clearFallbackTimer = useCallback(() => {
     if (fallbackTimerRef.current !== null) {
@@ -164,6 +179,11 @@ export function PortalStage({ transitionMode }: PortalStageProps) {
                 setSelectedFragmentId((prev) => (prev === fragmentId ? null : fragmentId));
               }
             },
+            onRiftPortalClick: () => {
+              if (!disposed) {
+                enterMuseumRef.current(selectedFragmentRef.current?.slug);
+              }
+            },
             onEnterStart: (portalId, mode) => {
               clearFallbackTimer();
               setHoveredWorldId(null);
@@ -238,16 +258,6 @@ export function PortalStage({ transitionMode }: PortalStageProps) {
     setShowPreloader(false);
   }, []);
 
-  const handleEnterClick = useCallback(() => {
-    sceneRef.current?.pulseCenterSphere();
-  }, []);
-
-  const handleExploreClick = useCallback(() => {
-    const firstWorld = worlds[0];
-    if (!firstWorld) return;
-    sceneRef.current?.enterPortal(firstWorld.id, activeTransitionMode);
-  }, [activeTransitionMode, worlds]);
-
   const handleReturnToStage = useCallback(() => {
     clearFallbackTimer();
     updatePhase("exiting");
@@ -317,6 +327,10 @@ export function PortalStage({ transitionMode }: PortalStageProps) {
     [activeWorldId, router, worlds]
   );
 
+  useEffect(() => {
+    enterMuseumRef.current = handleEnterMuseum;
+  }, [handleEnterMuseum]);
+
   const isStageHudVisible =
     (!showPreloader || preloaderExiting) && (phase === "idle" || phase === "exiting");
 
@@ -361,8 +375,6 @@ export function PortalStage({ transitionMode }: PortalStageProps) {
         apiError={apiError}
         isSyncing={isSyncing}
         onRetrySync={handleRetrySync}
-        onEnterClick={handleEnterClick}
-        onExploreClick={handleExploreClick}
       />
 
       {/* Transparent Dimensional Rift DOM HUD Overlay (renders directly over the live unified canvas!) */}
